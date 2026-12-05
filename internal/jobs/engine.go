@@ -50,10 +50,21 @@ type Steps interface {
 	// Remux builds j.Titles' MKVs in dir from the backup in backupDir. It
 	// returns a note when the language rule couldn't be followed exactly.
 	Remux(ctx context.Context, j *Job, backupDir, dir string, progress func(float64)) (string, error)
+
+	// Join appends the MKV of each part, in partDirs in part order, into one
+	// file in out, which the engine has just emptied (decisions D79, D81).
+	// It fails without joining when the parts' tracks don't line up, with an
+	// error wrapping ErrNoRoom when staging is short of space, and when the
+	// joined file isn't as long as the parts together.
+	Join(ctx context.Context, j *Job, partDirs []string, out string, progress func(float64)) error
 }
 
 // backupFolder is the backup's folder inside a job's staging folder.
 const backupFolder = "backup"
+
+// joinedFolder holds a set's joined file, in the staging folder of the
+// part that joins it, apart from that part's own file.
+const joinedFolder = "joined"
 
 // Engine moves jobs through their states, one step at a time, saving after
 // each.
@@ -128,6 +139,9 @@ func (e *Engine) Run(ctx context.Context, id int64) error {
 			return err
 		}
 		if err := e.step(ctx, j); err != nil && !errors.Is(err, errStop) {
+			if errors.Is(err, errWaiting) {
+				return nil // a part waits for the rest of its set
+			}
 			return err
 		}
 	}
@@ -298,7 +312,61 @@ func (e *Engine) step(ctx context.Context, j *Job) error {
 		if err := os.RemoveAll(filepath.Join(e.StagingDir(j.ID), backupFolder)); err != nil {
 			e.log.Warn("removing the backup", "job", j.ID, "err", err)
 		}
+		if j.Part != nil {
+			// A part waits for the rest of its set, then the last to arrive
+			// joins it (decision D76).
+			// The pages say "Part 1 of 2: waiting for the other discs" from
+			// the state itself; the note is the history's.
+			j.Note = ""
+			note := fmt.Sprintf("part %d of %d: waiting for the other parts", j.Part.Number, j.Part.Of)
+			if err := e.move(ctx, j, WaitingForSet, note); err != nil {
+				return err
+			}
+			return e.joinIfComplete(ctx, j)
+		}
 		return e.move(ctx, j, Importing, "")
+
+	case WaitingForSet:
+		return e.joinIfComplete(ctx, j)
+
+	case Joining:
+		if err := e.store.SetProgress(ctx, j.ID, 0); err != nil {
+			return err
+		}
+		parts, err := e.store.SetJobs(ctx, j.Part.Set)
+		if err != nil {
+			return err
+		}
+		// Fail closed: exactly parts 1 to Of, the others waiting.
+		if len(parts) != j.Part.Of {
+			return e.fail(ctx, j, "join", fmt.Errorf("the set has %d of its %d parts", len(parts), j.Part.Of))
+		}
+		var dirs []string
+		for i, p := range parts {
+			switch {
+			case p.Part.Number != i+1:
+				return e.fail(ctx, j, "join", fmt.Errorf("the set has no part %d", i+1))
+			case p.ID != j.ID && p.State != WaitingForSet:
+				return e.fail(ctx, j, "join", fmt.Errorf("part %d (job %d) is %s, not waiting", p.Part.Number, p.ID, p.State))
+			}
+			dirs = append(dirs, e.StagingDir(p.ID))
+		}
+		out := filepath.Join(e.StagingDir(j.ID), joinedFolder)
+		// A crashed join's file is never trusted; the parts are kept until
+		// the joined file is verified.
+		if err := os.RemoveAll(out); err != nil {
+			return e.fail(ctx, j, "clear staging", err)
+		}
+		if err := e.steps.Join(ctx, j, dirs, out, e.progressWriter(j.ID)); err != nil {
+			// Tracks that differ or too little room fail the join: nothing is
+			// joined, and Retry joins again (decisions D79, D81).
+			return e.fail(ctx, j, "join", err)
+		}
+		if err := e.store.SetProgress(ctx, j.ID, 1); err != nil {
+			return err
+		}
+		j.Note = fmt.Sprintf("joined %d discs into one file", len(parts))
+		return e.move(ctx, j, Importing, j.Note)
 
 	case Importing:
 		// An import that has started finishes even if Discern is shutting
@@ -306,13 +374,20 @@ func (e *Engine) step(ctx context.Context, j *Job) error {
 		// timeouts). Stopping halfway could leave Radarr and Discern
 		// disagreeing about where the file is.
 		ictx := context.WithoutCancel(ctx)
-		if err := e.steps.Import(ictx, j, e.StagingDir(j.ID)); err != nil {
+		dir := e.StagingDir(j.ID)
+		if j.Part != nil {
+			dir = filepath.Join(dir, joinedFolder)
+		}
+		if err := e.steps.Import(ictx, j, dir); err != nil {
 			return e.fail(ictx, j, "import", err)
 		}
 		if err := e.move(ictx, j, Done, ""); err != nil {
 			return err
 		}
 		e.removeStaging(j.ID)
+		if j.Part != nil {
+			e.finishSet(ictx, j)
+		}
 		return nil
 	}
 	return fmt.Errorf("job %d: no step for state %s", j.ID, j.State)
@@ -354,8 +429,17 @@ func (e *Engine) failIn(ctx context.Context, j *Job, resumeIn State, what string
 // movie, if not nil, replaces the identified movie: the user corrected it.
 // A job can't be approved without a movie, because the import needs one.
 // langs, if not nil, is this disc's own track choice (decision D34); nil
-// leaves the Settings page's choice in charge.
-func (e *Engine) Approve(ctx context.Context, id int64, titles []int, movie *Movie, langs *lang.Choice, s Strategy) error {
+// leaves the Settings page's choice in charge. part, if not nil, makes the
+// disc part Number of Of of its movie (decisions D75-D78): it joins the
+// movie's open set, or starts one; its Set is filled in here. A zero Part
+// says the disc is the whole movie, and takes it out of any set. nil keeps
+// the part a job already has: a part back in NeedsYou (a backup short of
+// room) stays in its set.
+//
+// A part number another disc of the set holds is refused (ErrPartTaken,
+// naming that job), unless that disc failed: then the new disc replaces it,
+// and only the failed job is cancelled (decision D77).
+func (e *Engine) Approve(ctx context.Context, id int64, titles []int, movie *Movie, langs *lang.Choice, s Strategy, part *Part) error {
 	j, err := e.store.Job(ctx, id)
 	if err != nil {
 		return err
@@ -378,16 +462,77 @@ func (e *Engine) Approve(ctx context.Context, id int64, titles []int, movie *Mov
 	if j.Movie == nil {
 		return ErrNoMovie
 	}
+	opened := int64(0) // a set this approval started, closed again if it fails
+	switch {
+	case part != nil && *part == (Part{}):
+		j.Part = nil
+	case part != nil:
+		if err := part.Validate(); err != nil {
+			return err
+		}
+		set, created, err := e.store.OpenSet(ctx, j.Movie.TMDbID, part.Of)
+		if err != nil {
+			return err
+		}
+		if created {
+			opened = set
+		}
+		j.Part = &Part{Set: set, Number: part.Number, Of: part.Of}
+	}
+	if j.Part != nil {
+		// A part is one piece of the film: the join appends one file per disc.
+		if len(titles) != 1 {
+			return e.dropSet(ctx, opened, errors.New("a part of a set rips one title: choose the film's title only"))
+		}
+		if err := e.takePart(ctx, j); err != nil {
+			return e.dropSet(ctx, opened, err)
+		}
+	}
 	if sel := j.Selection; sel != nil && sel.Trial {
 		agreed := sel.Movie != nil && sel.Movie.TMDbID == j.Movie.TMDbID && sameTitles(sel.Titles, titles)
 		sel.Agreed = &agreed
 	}
 	j.Titles, j.Note, j.Languages, j.Strategy = slices.Clone(titles), "", langs, s
 	note := fmt.Sprintf("approved titles %v", titles)
+	if j.Part != nil {
+		note += fmt.Sprintf(" as part %d of %d", j.Part.Number, j.Part.Of)
+	}
 	if s == Backup {
 		note += " with backup + remux"
 	}
-	return e.move(ctx, j, Ripping, note)
+	return e.dropSet(ctx, opened, e.move(ctx, j, Ripping, note))
+}
+
+// takePart checks that j's part number is free in its set: held by no other
+// disc, or by one that failed, which j replaces (decision D77).
+func (e *Engine) takePart(ctx context.Context, j *Job) error {
+	parts, err := e.store.SetJobs(ctx, j.Part.Set)
+	if err != nil {
+		return err
+	}
+	for _, p := range parts {
+		if p.ID == j.ID || p.Part.Number != j.Part.Number {
+			continue
+		}
+		if p.State != Failed {
+			return fmt.Errorf("%w: job %d is part %d", ErrPartTaken, p.ID, p.Part.Number)
+		}
+		if err := e.cancelOne(ctx, p.ID, fmt.Sprintf("replaced by job %d", j.ID)); err != nil {
+			return fmt.Errorf("replacing job %d: %w", p.ID, err)
+		}
+	}
+	return nil
+}
+
+// dropSet closes set, if not 0, when err isn't nil: an approval that started
+// a set and then failed mustn't leave it open with no disc in it.
+func (e *Engine) dropSet(ctx context.Context, set int64, err error) error {
+	if err != nil && set != 0 {
+		if cerr := e.store.CloseSet(context.WithoutCancel(ctx), set, true); cerr != nil {
+			e.log.Warn("closing an empty set", "set", set, "err", cerr)
+		}
+	}
+	return err
 }
 
 // Retry puts a failed job back to the step that failed. Steps after the scan
@@ -403,10 +548,12 @@ func (e *Engine) Retry(ctx context.Context, id int64) error {
 	}
 	to := Detected
 	switch j.FailedIn {
-	case Ripping, BackingUp, Remuxing, Verifying, Importing:
+	case Ripping, BackingUp, Remuxing, Verifying, Joining, Importing:
 		to = j.FailedIn
 	default:
-		j.Strategy = Unset // a fresh scan may find another disc
+		// A fresh scan may find another disc: the strategy and its place in
+		// a set are chosen again on approval.
+		j.Strategy, j.Part = Unset, nil
 	}
 	j.FailedIn, j.Note, j.Failure = "", "", keepBundle(j.Failure)
 	return e.move(ctx, j, to, "retry")
@@ -434,7 +581,61 @@ func (e *Engine) RetryWithBackup(ctx context.Context, id int64) error {
 // Cancel takes the job's run slot for itself while it works, so a Run that
 // starts at the same moment gets ErrRunning instead of starting a step on a
 // job that is being cancelled.
+//
+// Cancelling a part of a set cancels the whole set (decision D80): every
+// part, and their files. Once a part is importing the joined file, the set
+// can't be cancelled.
 func (e *Engine) Cancel(ctx context.Context, id int64) error {
+	j, err := e.store.Job(ctx, id)
+	if err != nil {
+		return err
+	}
+	if j.Part == nil {
+		return e.cancelOne(ctx, id, "cancelled by user")
+	}
+	parts, err := e.store.SetJobs(ctx, j.Part.Set)
+	if err != nil {
+		return err
+	}
+	for _, p := range parts {
+		if p.State == Importing || p.State == Done {
+			return fmt.Errorf("job %d is importing this set's joined file (or did): the set can't be cancelled", p.ID)
+		}
+	}
+	return e.cancelSet(ctx, j.Part.Set)
+}
+
+// cancelSet cancels every part of a set that is still going, then closes
+// it. A joining part goes first: cancelled, it can't move on to import, and
+// if it got to Importing already, its cancel fails (an import can't be
+// cancelled) before any other part is touched.
+func (e *Engine) cancelSet(ctx context.Context, set int64) error {
+	parts, err := e.store.SetJobs(ctx, set)
+	if err != nil {
+		return err
+	}
+	slices.SortStableFunc(parts, func(a, b *Job) int {
+		return boolInt(b.State == Joining || b.State == Importing) - boolInt(a.State == Joining || a.State == Importing)
+	})
+	for _, p := range parts {
+		if !p.State.Terminal() {
+			if err := e.cancelOne(ctx, p.ID, "cancelled by user"); err != nil {
+				return fmt.Errorf("cancelling job %d of the set: %w", p.ID, err)
+			}
+		}
+	}
+	return e.store.CloseSet(ctx, set, true)
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// cancelOne is Cancel for one job, with reason as its note.
+func (e *Engine) cancelOne(ctx context.Context, id int64, reason string) error {
 	for {
 		e.mu.Lock()
 		r := e.running[id]
@@ -443,7 +644,7 @@ func (e *Engine) Cancel(ctx context.Context, id int64) error {
 			e.running[id] = mine
 			e.mu.Unlock()
 			defer e.unregister(id, mine)
-			return e.cancelIdle(ctx, id)
+			return e.cancelIdle(ctx, id, reason)
 		}
 		e.mu.Unlock()
 		r.cancel()
@@ -476,11 +677,18 @@ func (e *Engine) Withdraw(ctx context.Context, id int64, note string) (bool, err
 		}
 		return false, err
 	}
+	// A part waiting after a backup found no room still belongs to its set
+	// (decision D80).
+	if j.Part != nil {
+		if err := e.cancelSet(ctx, j.Part.Set); err != nil {
+			return true, err
+		}
+	}
 	return true, nil
 }
 
 // cancelIdle cancels a job nobody is running.
-func (e *Engine) cancelIdle(ctx context.Context, id int64) error {
+func (e *Engine) cancelIdle(ctx context.Context, id int64, reason string) error {
 	j, err := e.store.Job(ctx, id)
 	if err != nil {
 		return err
@@ -488,7 +696,7 @@ func (e *Engine) cancelIdle(ctx context.Context, id int64) error {
 	if j.State.Terminal() {
 		return fmt.Errorf("job %d is already %s", id, j.State)
 	}
-	return e.cancel(ctx, j, "cancelled by user")
+	return e.cancel(ctx, j, reason)
 }
 
 // cancel moves j to Cancelled with reason as its note, keeping only a
@@ -503,19 +711,84 @@ func (e *Engine) cancel(ctx context.Context, j *Job, reason string) error {
 }
 
 // ResumableJobs lists the jobs to run again after a restart: every active
-// job except those waiting for the user.
+// job except those waiting for the user, and the parts waiting for their
+// set, which may have been complete when Discern stopped.
 func (e *Engine) ResumableJobs(ctx context.Context) ([]int64, error) {
 	active, err := e.store.ActiveJobs(ctx)
 	if err != nil {
 		return nil, err
 	}
+	waiting, err := e.store.WaitingJobs(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var ids []int64
-	for _, j := range active {
+	for _, j := range append(active, waiting...) {
 		if j.State != NeedsYou {
 			ids = append(ids, j.ID)
 		}
 	}
 	return ids, nil
+}
+
+// joinIfComplete moves j, a part waiting for its set, on when the set is
+// ready: to Joining when every part is in and waiting (j arrived last, or
+// Discern stopped before it could join), or to Done when another part has
+// already joined and imported the set. Otherwise j goes on waiting
+// (errWaiting).
+func (e *Engine) joinIfComplete(ctx context.Context, j *Job) error {
+	parts, err := e.store.SetJobs(ctx, j.Part.Set)
+	if err != nil {
+		return err
+	}
+	have := map[int]bool{}
+	for _, p := range parts {
+		switch p.State {
+		case Done:
+			return e.finishPart(ctx, j, p.ID)
+		case WaitingForSet:
+			have[p.Part.Number] = true
+		}
+	}
+	if len(have) < j.Part.Of {
+		return errWaiting
+	}
+	err = e.move(ctx, j, Joining, fmt.Sprintf("all %d parts are in: joining them", j.Part.Of))
+	if errors.Is(err, ErrSetJoining) || errors.Is(err, ErrConflict) {
+		return errWaiting // another part got there first
+	}
+	return err
+}
+
+// finishSet ends the other parts of j's set, now that j imported the joined
+// file. A part this misses (a crash) ends at its next run (joinIfComplete).
+func (e *Engine) finishSet(ctx context.Context, j *Job) {
+	parts, err := e.store.SetJobs(ctx, j.Part.Set)
+	if err != nil {
+		e.log.Warn("finishing the set", "job", j.ID, "err", err)
+		return
+	}
+	for _, p := range parts {
+		if p.ID != j.ID && p.State == WaitingForSet {
+			if err := e.finishPart(ctx, p, j.ID); err != nil {
+				e.log.Warn("finishing a part of the set", "job", p.ID, "err", err)
+			}
+		}
+	}
+	if err := e.store.CloseSet(ctx, j.Part.Set, false); err != nil {
+		e.log.Warn("closing the set", "job", j.ID, "err", err)
+	}
+}
+
+// finishPart ends a waiting part whose set job joiner has joined and
+// imported, and removes its file.
+func (e *Engine) finishPart(ctx context.Context, p *Job, joiner int64) error {
+	p.Note = fmt.Sprintf("joined into job %d", joiner)
+	if err := e.move(ctx, p, Done, p.Note); err != nil {
+		return err
+	}
+	e.removeStaging(p.ID)
+	return nil
 }
 
 // register records that a job is running, so it is never run twice at once
@@ -588,6 +861,9 @@ func (e *Engine) checkDisc(ctx context.Context, j *Job) error {
 // errStop stops a step that has already moved its job (to Failed): Run
 // reads the job again and finds it there.
 var errStop = errors.New("step stopped")
+
+// errWaiting stops Run for a part waiting for the rest of its set.
+var errWaiting = errors.New("waiting for the set")
 
 // stalledBefore reports whether the strategy history says the latest
 // Direct rip of j's disc with this MakeMKV version stalled (decisions D66,

@@ -19,7 +19,7 @@ func (e *env) approved(t *testing.T, s jobs.Strategy) *jobs.Job {
 	if err := e.engine.Run(ctx, j.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, s); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, s, nil); err != nil {
 		t.Fatal(err)
 	}
 	return j
@@ -114,7 +114,7 @@ func TestNoRoomWaitsForTheUser(t *testing.T) {
 		t.Fatalf("state %s, note %q", got.State, got.Note)
 	}
 	e.steps.ripStalls, e.steps.fallbackErr = false, nil
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Direct); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Direct, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.engine.Run(ctx, j.ID)

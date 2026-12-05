@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -84,6 +85,13 @@ func (a *App) start(id int64) {
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
+		// A part that waits for its set when this run ends is ejected only if
+		// this run brought it there: after a restart, the drive may hold the
+		// next disc already.
+		wasWaiting := false
+		if j, err := a.store.Job(context.WithoutCancel(a.base), id); err == nil {
+			wasWaiting = j.State == jobs.WaitingForSet
+		}
 		err := a.engine.Run(a.base, id)
 		if !errors.Is(err, jobs.ErrRunning) {
 			// The run stopped: its rip, if any, has ended, and the movie is
@@ -112,7 +120,10 @@ func (a *App) start(id int64) {
 		if a.startPending(j.Drive) {
 			return
 		}
-		if j.State == jobs.Done && a.Eject != nil {
+		// A part waiting for its set is done with its disc: the next one goes
+		// in (decision D76).
+		finished := j.State == jobs.Done || (j.State == jobs.WaitingForSet && !wasWaiting)
+		if finished && a.Eject != nil && !a.driveInUse(j.Drive, j.ID) {
 			st, err := a.store.Settings(context.WithoutCancel(a.base))
 			switch {
 			case err != nil:
@@ -128,6 +139,25 @@ func (a *App) start(id int64) {
 			}
 		}
 	}()
+}
+
+// driveInUse reports whether a job other than id holds drive. A set's join
+// and its import don't hold the drive (decision D76), so the next disc may be
+// in it and ripping by the time the joiner is done: that disc isn't ejected.
+// When the jobs can't be read, the drive counts as in use: no eject is
+// better than a wrong one.
+func (a *App) driveInUse(drive string, id int64) bool {
+	active, err := a.store.ActiveJobs(context.WithoutCancel(a.base))
+	if err != nil {
+		a.log.Warn("not ejecting: the jobs can't be read", "drive", drive, "err", err)
+		return true
+	}
+	for _, other := range active {
+		if other.Drive == drive && other.ID != id {
+			return true
+		}
+	}
+	return false
 }
 
 // startPending starts the job for a disc that went in while drive was busy,
@@ -236,13 +266,14 @@ func (a *App) withdrawWaiting(ctx context.Context, drive, reason string) bool {
 
 // Approve starts the rip of the chosen titles. langs, if not nil, is this
 // disc's own track choice (decision D34), checked like the Settings page's.
-func (a *App) Approve(ctx context.Context, id int64, titles []int, movie *jobs.Movie, langs *settings.Languages, s jobs.Strategy) error {
+// part, if not nil, makes the disc a part of a multi-disc set (D75-D78).
+func (a *App) Approve(ctx context.Context, id int64, titles []int, movie *jobs.Movie, langs *settings.Languages, s jobs.Strategy, part *jobs.Part) error {
 	if langs != nil {
 		if err := langs.Validate(); err != nil {
 			return err
 		}
 	}
-	if err := a.engine.Approve(ctx, id, titles, movie, langs, s); err != nil {
+	if err := a.engine.Approve(ctx, id, titles, movie, langs, s, part); err != nil {
 		return err
 	}
 	// The user may have chosen a different movie: its poster is wanted now,
@@ -298,12 +329,18 @@ func (a *App) Resume(ctx context.Context) error {
 	// Posters no job on the dashboard uses (search results nobody picked,
 	// jobs too old to be listed) are removed; a job's page fetches its
 	// own again if it is viewed.
+	// Parts waiting for their set count too, however old: a stalled part's
+	// bundle must outlive the wait for the next disc.
 	active, err := a.store.ActiveJobs(ctx)
 	if err == nil {
-		var recent []*jobs.Job
-		if recent, err = a.store.RecentJobs(ctx, RecentShown); err == nil {
+		var recent, waiting []*jobs.Job
+		recent, err = a.store.RecentJobs(ctx, RecentShown)
+		if err == nil {
+			waiting, err = a.store.WaitingJobs(ctx)
+		}
+		if err == nil {
 			keep, bundles := map[int]bool{}, map[string]bool{}
-			for _, j := range append(active, recent...) {
+			for _, j := range slices.Concat(active, recent, waiting) {
 				if j.Movie != nil {
 					keep[j.Movie.TMDbID] = true
 				}
@@ -396,7 +433,7 @@ func (a *App) SearchMovies(ctx context.Context, term string) ([]jobs.Movie, erro
 		if m.TMDbID <= 0 || len(out) == maxSearchResults {
 			continue
 		}
-		out = append(out, jobs.Movie{TMDbID: m.TMDbID, Title: m.Title, Year: m.Year})
+		out = append(out, jobs.Movie{TMDbID: m.TMDbID, Title: m.Title, Year: m.Year, Runtime: m.Minutes()})
 		if a.Posters == nil || a.base.Err() != nil || m.PosterURL() == "" {
 			continue
 		}
@@ -518,6 +555,11 @@ func (a *App) Wait(timeout time.Duration) bool {
 	}
 }
 
+// SetJobs lists the discs of a multi-disc set (decision D76).
+func (a *App) SetJobs(ctx context.Context, set int64) ([]*jobs.Job, error) {
+	return a.store.SetJobs(ctx, set)
+}
+
 // LookupMovie finds a movie by TMDb id, for the user correcting an
 // identification.
 func (a *App) LookupMovie(ctx context.Context, tmdbID int) (*jobs.Movie, error) {
@@ -525,7 +567,7 @@ func (a *App) LookupMovie(ctx context.Context, tmdbID int) (*jobs.Movie, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &jobs.Movie{TMDbID: m.TMDbID, Title: m.Title, Year: m.Year}, nil
+	return &jobs.Movie{TMDbID: m.TMDbID, Title: m.Title, Year: m.Year, Runtime: m.Minutes()}, nil
 }
 
 // Reads, passed through to the store for the web UI.

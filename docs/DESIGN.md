@@ -258,9 +258,12 @@ stateDiagram-v2
     BackingUp --> Remuxing
     Remuxing --> Verifying
     Verifying --> Importing
-    Verifying --> WaitingForSet: part of a multi-disc movie
-    WaitingForSet --> Joining: all parts ripped
+    Verifying --> WaitingForSet: a part of a set
+    WaitingForSet --> Joining: every part is in (the last to arrive)
+    WaitingForSet --> Done: another part joined the set
+    WaitingForSet --> Cancelled: the set is cancelled
     Joining --> Importing
+    Joining --> Failed: tracks differ, or no room
     Importing --> Done
     Scanning --> Failed
     Ripping --> Failed
@@ -277,7 +280,8 @@ stateDiagram-v2
   - `Ripping`: the partial file is deleted and the rip starts again. A half-written rip is never trusted.
   - `BackingUp`: the partial backup folder is deleted and the backup starts again.
   - `Remuxing`: the partial MKV is deleted and the remux runs again from the backup, which is complete at this point.
-  - `WaitingForSet`: stays waiting, with the finished parts kept in staging.
+  - `WaitingForSet`: stays waiting, with the finished part kept in staging.
+  - `Joining`: the partial joined file is deleted and the join runs again from the parts, which are kept until the joined file is verified.
   - `Importing`: ask Radarr first whether the movie already has the file. Import steps are **idempotent**: running one twice does no harm, because each checks before acting.
   - `NeedsYou`: stays waiting.
 - **Clean shutdown.** On `SIGTERM` (what `docker stop` sends), stop taking new discs, let a running import finish, and stop a running rip cleanly. The job is then resumed at the next start. The whole shutdown fits in 8 s (2 s for the web server, 6 s for jobs), inside the 10 s Docker allows after SIGTERM before it kills the container. A job still running then is safe to cut off: its state is saved, an interrupted rip starts again, and an interrupted import is picked up by the next start (the importer recognises a finished import, and joins one still running in Radarr).
@@ -285,7 +289,7 @@ stateDiagram-v2
 
 ### How it is built (v0.1)
 
-- **The state machine is a table.** `internal/jobs/state.go` lists, for each state, the states it may move to. The engine refuses any other move. v0.1 had the states up to `Done`, `Failed` and `Cancelled`; v0.2 adds `Stalled`, `BackingUp` and `Remuxing` for the fallback (decision D65). `WaitingForSet` and `Joining` come with multi-disc movies.
+- **The state machine is a table.** `internal/jobs/state.go` lists, for each state, the states it may move to. The engine refuses any other move. v0.1 had the states up to `Done`, `Failed` and `Cancelled`; v0.2 adds `Stalled`, `BackingUp` and `Remuxing` for the fallback (decision D65). `WaitingForSet` and `Joining` come with multi-disc movies (decisions D74-D81).
 - **Every step is safe to run again,** so recovery needs no special code. After a restart, the engine runs the step that the saved state names:
   - Scan, identify, select and verify only read.
   - Ripping always starts by emptying the job's staging folder.
@@ -301,12 +305,29 @@ stateDiagram-v2
 
 ### Movies split across discs
 
-Some releases split one movie over two discs (for example a UHD "Whole Bloody Affair" edition, disc 1 and disc 2). Radarr holds **one file per movie**, so importing disc 1 alone would make disc 2 look like a replacement. TheDiscDB shows such a release as one movie with its parts on several discs.
+Some releases split one movie over two discs (for example the UHD *Kill Bill: The Whole Bloody Affair*, disc 1 and disc 2). Radarr holds **one file per movie**, so importing disc 1 alone would make disc 2 look like a replacement (decision D12). Pulled forward from v0.4 (decision D74), after the first real disc to need it.
 
-1. After disc 1 is verified, its job waits in `WaitingForSet`, labelled "part 1 of 2". Nothing is imported. The UI asks for the next disc, and the drive is free for it.
-2. When the last part is verified, Discern checks that the parts' tracks line up one-to-one: same number, order, codecs and languages. If they don't, the job goes to **Needs you** with the difference shown.
-3. `mkvmerge` joins the parts with its append option (`part1.mkv + part2.mkv`). Chapters continue across the join.
-4. Verify checks the joined file's length against the sum of the parts, then the job imports one file.
+- **You confirm what Discern suggests** (decision D75). The review page has "Part _ of _". Clues fill it in: "Disc 1", "D1" or "Part 1" in the volume label or disc name, and a main title well under the movie's runtime from Radarr's lookup (Kill Bill disc 1: `THE_WHOLE_BLOODY_AFFAIR_UHD_D1`, "Disc 1", 1:52:43 of about 4 h 7 min). You confirm, change or clear it, and can set it on any disc. A disc marked as a part never auto-imports.
+- **A job per disc, in a set** (decision D76). Each disc keeps its own job: scan, rip, the fallback and verify run as for any disc. A set (migration 007, `disc_sets`) records the movie, the number of parts and each part's job. A verified part that isn't the last waits in `WaitingForSet` with its file in staging. That state doesn't hold the drive, so the next disc can go in. The last part's job joins the set and imports it, and the other parts' jobs then end as Done ("joined into job N").
+- **Any order** (decision D77). Each part records its number, and the join appends them 1, 2, … once every number is in. A second disc for a part number already in is refused, naming the job that holds it, unless that disc failed: then approving the new disc as that part is the choice of which to keep, and only the failed job is cancelled ("replaced by job N"), not the set.
+- **Found by movie** (decision D78). A disc approved as part 2 of 2 of TMDb 414419 joins the open set for that movie with that part count, or starts one. Two open sets for the movie, or a part count that differs, go to Needs you with the sets listed.
+- **The tracks must line up** (decision D79). Before joining, the parts' tracks are compared one to one: the same number, order, codecs and languages. If they differ, or mkvmerge refuses to append (for example Dolby Vision headers that differ), nothing is joined: the join fails with the difference shown, and Retry joins again. (Chosen as "Needs you"; built as a failed join, because Needs you is answered by approving titles, which a join has none of.)
+- **All or nothing** (decision D80). Cancelling any part, or the set, cancels every part and deletes their files from staging. A half movie never reaches Radarr.
+- **Room first** (decision D81). The joined file is as big as the parts together and is written next to them. Before joining, staging must have that much plus 5 GB free; if not, the join fails saying how much is missing, and Retry joins again once there is room. The parts' files are deleted only after the joined file is imported.
+- **The join.** `mkvmerge -o joined.mkv part1.mkv + part2.mkv`: chapters continue across the join, and the first part's default flags (decision D73) carry over. The joined file must have part 1's tracks and the parts' length together (within 2 seconds), then the job imports the one file.
+
+**How it is built (v0.2).**
+
+- **States** (`internal/jobs/state.go`). A verified part moves to `WaitingForSet`. Neither it nor `Joining`, nor a joining part's import, holds the drive: the join reads only staging, and migration 007 rebuilds the one-job-per-drive index without them. The part then checks whether every part of its set is in and waiting; the last to arrive moves to `Joining`. Two parts verified at once on two drives can both find the set complete: a unique index lets only one of them join (`jobs.ErrSetJoining`), and the other goes on waiting. After the import the joiner ends the other parts as Done ("joined into job N"). A disc that becomes a waiting part is ejected when eject is on, as a finished disc is (not again when it is run at the next start). No drive is ejected while another job holds it: the next disc may be in it and ripping when a joiner finishes. Waiting and joining parts are listed with the recent jobs on the dashboard, since they hold no drive.
+- **The set** (migration 007). `disc_sets` holds the movie, the part count and whether the set is open, imported or cancelled; each job stores its set and part number. A unique index allows one live disc per part number (`jobs.ErrPartTaken`), so the database itself refuses a second disc 2. `Store.OpenSet` finds or starts the movie's open set in one transaction and refuses two open sets, or another count (`jobs.ErrSetUnsure`).
+- **Approval** (`Engine.Approve`, its `part` argument). A part must be one title, part n of 2 to 9, and needs the movie. Approving again without a part keeps the part a job has, so a part back in Needs you (a backup short of room) stays in its set. An approval refused after it started a set closes that set again. A failed scan's Retry forgets the part, as it forgets the strategy: the disc is approved again.
+- **The join** (`steps.Join`). Each part's staging folder must hold one MKV. mkvmerge identifies each (`-J`) for its tracks and length, staging's free space is checked, mkvmerge appends them into `<staging>/<joiner>/joined/`, and the joined file is identified again. The fake mkvmerge appends too (`a.mkv + b.mkv`) and gives an MKV 1 ms of length per byte, so the length check can be tested.
+- **Recovery.** Parts waiting for or joining their set are run again at start (`Store.WaitingJobs`): a complete set is joined, and a part whose set another part imported ends Done. A join that crashed starts again from the parts, after checking the set still has exactly its parts, the others waiting. Start-up tidying keeps the posters and diagnostics bundles of waiting parts.
+- **Cancel.** Cancelling a part cancels the set's joining part first: cancelled, it can't go on to import, and if it is importing already its cancel fails before any other part is touched.
+- **The suggestion** (`selector.SuggestPart`, pure). The name clue is "Disc 1", "D1", "Part 1" or "Pt 1" as a word of its own in the disc's name or volume label, with an optional "of N" (2 when there is none). The length clue is one chosen title of 40 minutes or more under 60% of the film's runtime, which Radarr's lookup gives (TMDb's, in `jobs.Movie.Runtime`). With the runtime known, the main title must be short, so a two-disc edition whose disc 1 holds the whole film isn't suggested; without it, "Disc 1" or "D1" alone suggests a part, but "Part 1" doesn't, since whole films are called that (Deathly Hallows: Part 1). A part number the movie's own title carries doesn't count either. The movie is the one the review page will approve: picked on the page, or the job's. The length alone suggests "part ? of 2". The 40-minute floor leaves out extras discs. The reason quotes at most 80 characters of the disc's name.
+- **Auto-import holds** (`selector.Unsure`): a disc the suggestion fires on never imports alone, however sure TheDiscDB is.
+- **The review page** has "Part of a movie split across discs": ticked and filled in from the job's part, or from the suggestion with its reason, and dimmed until ticked (`toggle.js`). Unticked, the approval sends a zero part, which takes the disc out of any set. The numbers aren't required in the form (without the script, the group isn't disabled, and a required empty field would block every approval); the server checks them. A refused approval keeps what the user typed. The review page has its own Cancel, "Cancel the set" for a part.
+- **The pages.** A waiting part says "Part 1 of 2: waiting for the other discs" on the dashboard's recent list and on its page, which lists the set's discs (those not ripped yet too) and offers "Cancel the set". A join shows a progress bar and refreshes every 2 seconds, like a remux. The joiner's note says "joined 2 discs into one file"; the other parts' say "joined into job N".
 
 ---
 
@@ -738,6 +759,14 @@ Recordings come from real discs. When a disc behaves oddly in real use, its scan
 | D71 | **The strategy history knows a disc by a hash of its title shapes** (each title's playlist, segment map, length and size: what the disc check compares), not by its TheDiscDB release (corrects D66) | Accepted (2026-11-17) | A TheDiscDB release isn't one disc: the owner's 2021 Star Trek set has a UHD and a Blu-ray disc under one release name. The hash identifies exactly this pressing, known to TheDiscDB or not. | The release plus the disc's format, with the hash for unknown discs (readable, but two identical pressings in different sets wouldn't share history) |
 | D72 | **A backup names its drive by MakeMKV's number from the scan's drive list** (`disc:N`), checked against the drive list MakeMKV prints as the backup starts | Accepted (2026-11-17) | makemkvcon 2.0.0's `backup` refuses `dev:/dev/sr0` ("Backup source must start with \"disc:\"", exit 10), seen on the first real fallback. The scan already prints the list, so no extra MakeMKV run is needed; the start-up check stops a backup whose number now points at another drive (after a restart or a drive added), and a disc check that rescans refreshes the list. | Ask MakeMKV for its drive list just before each backup (a second short run, always fresh); always `disc:0` (wrong with two drives) |
 | D73 | **A remuxed file marks video and its first audio track as default, and nothing else** | Accepted (2026-11-17) | The first real remux set no default flags, and Matroska counts a track without one as default: every audio and subtitle track was, so players may turn subtitles on by themselves. MakeMKV's rips mark the first audio track, and the chosen languages come first. MakeMKV marks its forced-only subtitle copy default, which a remux can't make, so no subtitle is. | Copy MakeMKV's marks from the scan (its track list differs from mkvmerge's: the DTS core split off, each PGS track doubled, as D70 found); clear only the subtitles' flags (every audio track stays default) |
+| D74 | **Multi-disc movies move from v0.4 into v0.2**, before metrics and the Library target | Accepted (2026-11-18) | The first real fallback disc (Kill Bill: The Whole Bloody Affair, 2026-11-17) is one half of a two-disc movie; the owner chose to wait for Discern to join it rather than join it by hand. | Keep v0.4 and join by hand meanwhile; metrics or the Library target first |
+| D75 | **Discern suggests that a disc is a part, and the user confirms** | Accepted (2026-11-18) | Clues ("Disc 1", "D1", "Part 1"; a main title well under the movie's runtime) are good enough to suggest but not to act on: a bonus disc can carry "D1" too. A wrong suggestion costs one click; a part never auto-imports. | Only when the user sets it (easy to forget on disc 1); automatic from clues (could hold a single-disc movie back waiting for an extras disc) |
+| D76 | **A job per disc, tied together in a set** (`disc_sets`, migration 007); the last part joins and imports | Accepted (2026-11-18) | Every part keeps the steps, the fallback, the disc check and Retry that assume one job is one disc. The set is explicit data, not inferred. | One job for the whole set that scans again for disc 2 (most of the engine assumes a job is one disc) |
+| D77 | **The parts may go in in any order** | Accepted (2026-11-18) | A lost or damaged disc 1 mustn't block the set; parts record their number and the join orders them. | Disc 1 first (simpler rules, but one disc blocks the rest) |
+| D78 | **A part finds its set by movie and part count**; anything unsure asks | Accepted (2026-11-18) | The movie is already confirmed on the review page. Two open sets of one movie, or a count that differs, are rare and must not be guessed. | The user picks the set on every disc after the first |
+| D79 | **Parts whose tracks don't line up aren't joined**: the join fails with the difference shown (chosen as Needs you; built as a failed join that Retry runs again) | Accepted (2026-11-18) | Fail closed. Joining only what matches would drop tracks silently. | Join the tracks the parts share |
+| D80 | **Cancelling one part cancels the whole set** and deletes the parts' files | Accepted (2026-11-18) | A set is all or nothing, so a half movie never reaches Radarr. | Cancel only that part and let a new disc fill the gap |
+| D81 | **The join checks for room first** (the parts' size plus 5 GB) and fails saying what is missing if short (chosen as Needs you; built as a failed join that Retry runs again); parts are deleted only after the joined file is imported | Accepted (2026-11-18) | As D68 does for a backup: fail before minutes of writing, not after. | Run mkvmerge and let a full disk fail it |
 
 ---
 
@@ -746,10 +775,10 @@ Recordings come from real discs. When a disc behaves oddly in real use, its scan
 | Version | Scope | Done when |
 |---|---|---|
 | **v0.1** | One drive, movies, Radarr import, manual approve for every disc, web UI with queue and Needs you, **rip watchdog** with diagnostics bundle | A real disc goes from tray to Radarr with one click; a replayed stall is caught and stopped |
-| **v0.2** | (In this order, decision D40: the TheDiscDB index and shape matching; the selector and the benchmark with its CI gate, pre-selecting on the review page; then auto-import.) Selector with evidence and holds, benchmark + CI gate, auto-import (`off` / `trial` / `on`), metrics, **Library target for movies** (Plex and Jellyfin naming, TMDb key), **Backup + remux fallback** with strategy history | The benchmark number is in the README; trial mode has run on real discs; a movie lands in a library without Radarr; a stalled UHD rip finishes through the fallback |
+| **v0.2** | (In this order, decision D40: the TheDiscDB index and shape matching; the selector and the benchmark with its CI gate, pre-selecting on the review page; then auto-import.) Selector with evidence and holds, benchmark + CI gate, auto-import (`off` / `trial` / `on`), **multi-disc movies** (decisions D74-D81), metrics, **Library target for movies** (Plex and Jellyfin naming, TMDb key), **Backup + remux fallback** with strategy history | The benchmark number is in the README; trial mode has run on real discs; a movie lands in a library without Radarr; a stalled UHD rip finishes through the fallback; a two-disc movie imports as one file |
 | **PC app** (after v0.2, decisions D54-D57) | Discern as a Windows app: the same engine and pages in a Wails window, the PC's own drive, MakeMKV installed at first run, the Library target as the main route, an installer and updates | A disc in the PC's drive lands in a library from the app alone, on a Windows PC without Docker |
 | **v0.3** | TV through Sonarr with TheDiscDB episode mapping, and TV in the Library target | A TV disc imports with episodes checked |
-| **v0.4** | Editions, upgrade-replace with recycle bin, several drives, **multi-disc movies** (wait, check tracks, join) | A two-disc movie imports as one file |
+| **v0.4** | Editions, upgrade-replace with recycle bin, several drives (multi-disc movies moved to v0.2, decision D74) | |
 | **v1.0** | Signed multi-arch releases, user guide, Grafana dashboard, stable config | Someone else installs it from the README alone |
 
 ---

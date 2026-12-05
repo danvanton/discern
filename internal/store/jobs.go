@@ -20,7 +20,10 @@ import (
 // check that.
 var _ jobs.Store = (*Store)(nil)
 
-const jobColumns = `id, drive, state, disc, movie, titles, selection, languages, failure, note, failed_in, strategy, progress, created_at, updated_at`
+// The set's part count comes from disc_sets: a job only stores its set and
+// its part number.
+const jobColumns = `id, drive, state, disc, movie, titles, selection, languages, failure, note, failed_in, strategy, progress, created_at, updated_at,
+	set_id, part, (SELECT parts FROM disc_sets WHERE disc_sets.id = jobs.set_id)`
 
 func (s *Store) CreateJob(ctx context.Context, drive string) (*jobs.Job, error) {
 	now := s.now()
@@ -96,7 +99,8 @@ func (s *Store) ActiveJobs(ctx context.Context) ([]*jobs.Job, error) {
 }
 
 // RecentJobs returns up to limit jobs that are no longer active (done,
-// failed or cancelled), most recently changed first, for the history list.
+// failed or cancelled, and the parts waiting for or joining their set, which
+// hold no drive), most recently changed first, for the dashboard's list.
 func (s *Store) RecentJobs(ctx context.Context, limit int) ([]*jobs.Job, error) {
 	marks := strings.TrimSuffix(strings.Repeat("?, ", len(inactiveStates)), ", ")
 	args := append(append([]any{}, inactiveStates...), limit)
@@ -136,6 +140,94 @@ func (s *Store) LastResult(ctx context.Context, disc, makemkv string, st jobs.St
 		return "", nil
 	}
 	return result, err
+}
+
+// OpenSet finds the open set for a movie with this many parts, or starts
+// one (decision D78), in one transaction so two discs can't start two sets.
+func (s *Store) OpenSet(ctx context.Context, tmdbID, parts int) (int64, bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT id, parts FROM disc_sets WHERE tmdb_id = ? AND closed = '' ORDER BY id`, tmdbID)
+	if err != nil {
+		return 0, false, err
+	}
+	type open struct {
+		id    int64
+		parts int
+	}
+	var found []open
+	for rows.Next() {
+		var o open
+		if err := rows.Scan(&o.id, &o.parts); err != nil {
+			rows.Close()
+			return 0, false, err
+		}
+		found = append(found, o)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, false, err
+	}
+	switch {
+	case len(found) > 1:
+		return 0, false, fmt.Errorf("%w: TMDb %d has %d open sets", jobs.ErrSetUnsure, tmdbID, len(found))
+	case len(found) == 1 && found[0].parts != parts:
+		return 0, false, fmt.Errorf("%w: TMDb %d's open set has %d parts, not %d", jobs.ErrSetUnsure, tmdbID, found[0].parts, parts)
+	case len(found) == 1:
+		return found[0].id, false, nil
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO disc_sets (tmdb_id, parts, created_at) VALUES (?, ?, ?)`, tmdbID, parts, ms(s.now()))
+	if err != nil {
+		return 0, false, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, false, err
+	}
+	return id, true, tx.Commit()
+}
+
+// SetJobs returns a set's jobs that aren't cancelled, by part number.
+func (s *Store) SetJobs(ctx context.Context, set int64) ([]*jobs.Job, error) {
+	return s.jobsWhere(ctx, `set_id = ? AND state <> ? ORDER BY part, id`, set, jobs.Cancelled)
+}
+
+// WaitingJobs returns the parts waiting for the rest of their set or
+// joining it.
+func (s *Store) WaitingJobs(ctx context.Context) ([]*jobs.Job, error) {
+	return s.jobsWhere(ctx, `state IN (?, ?) ORDER BY id`, jobs.WaitingForSet, jobs.Joining)
+}
+
+// CloseSet marks a set imported or cancelled.
+func (s *Store) CloseSet(ctx context.Context, set int64, cancelled bool) error {
+	closed := "done"
+	if cancelled {
+		closed = "cancelled"
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE disc_sets SET closed = ? WHERE id = ?`, closed, set)
+	return err
+}
+
+// jobsWhere reads every job matching where, reading all rows before it
+// returns, so no query is left open on the store's single connection.
+func (s *Store) jobsWhere(ctx context.Context, where string, args ...any) ([]*jobs.Job, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+jobColumns+` FROM jobs WHERE `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*jobs.Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
 }
 
 // Ping checks the database answers, for the health check.
@@ -194,6 +286,11 @@ func (s *Store) Move(ctx context.Context, j *jobs.Job, to jobs.State, note strin
 	if err != nil {
 		return err
 	}
+	var set, part sql.NullInt64
+	if j.Part != nil {
+		set = sql.NullInt64{Int64: j.Part.Set, Valid: true}
+		part = sql.NullInt64{Int64: int64(j.Part.Number), Valid: true}
+	}
 	now := s.now()
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -207,11 +304,19 @@ func (s *Store) Move(ctx context.Context, j *jobs.Job, to jobs.State, note strin
 	// so a Move from an older copy of the job can't undo a newer value.
 	res, err := tx.ExecContext(ctx, `UPDATE jobs
 		SET state = ?, disc = ?, movie = ?, titles = ?, selection = ?, languages = ?, failure = ?, note = ?, failed_in = ?,
-		    strategy = ?, updated_at = ?
+		    strategy = ?, set_id = ?, part = ?, updated_at = ?
 		WHERE id = ? AND state = ?`,
-		to, disc, movie, string(titles), selection, langs, failure, j.Note, j.FailedIn, j.Strategy, ms(now),
+		to, disc, movie, string(titles), selection, langs, failure, j.Note, j.FailedIn, j.Strategy, set, part, ms(now),
 		j.ID, j.State)
 	if isUniqueViolation(err) {
+		// Three unique indexes guard jobs; SQLite names the columns of the
+		// one that refused.
+		switch msg := err.Error(); {
+		case strings.Contains(msg, "jobs.part"):
+			return fmt.Errorf("%w: part %d", jobs.ErrPartTaken, part.Int64)
+		case strings.Contains(msg, "jobs.set_id"):
+			return fmt.Errorf("%w: set %d", jobs.ErrSetJoining, set.Int64)
+		}
 		return fmt.Errorf("%w: %s", jobs.ErrDriveBusy, j.Drive)
 	}
 	if err != nil {
@@ -287,9 +392,13 @@ func scanJob(row interface{ Scan(...any) error }) (*jobs.Job, error) {
 	var disc, movie, selection, langs, failure sql.NullString
 	var titles string
 	var created, updated int64
+	var set, part, parts sql.NullInt64
 	if err := row.Scan(&j.ID, &j.Drive, &j.State, &disc, &movie, &titles, &selection, &langs, &failure,
-		&j.Note, &j.FailedIn, &j.Strategy, &j.Progress, &created, &updated); err != nil {
+		&j.Note, &j.FailedIn, &j.Strategy, &j.Progress, &created, &updated, &set, &part, &parts); err != nil {
 		return nil, err
+	}
+	if set.Valid {
+		j.Part = &jobs.Part{Set: set.Int64, Number: int(part.Int64), Of: int(parts.Int64)}
 	}
 	if !j.State.Valid() {
 		return nil, fmt.Errorf("job %d has unknown state %q", j.ID, j.State)

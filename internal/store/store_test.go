@@ -361,3 +361,117 @@ func TestRecentJobs(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// Sets of a multi-disc movie (decisions D76, D78): one open set per movie
+// and part count, refused when unsure, closed for the next disc; a job's
+// part reads back with its set's count; a waiting part isn't history yet.
+func TestDiscSets(t *testing.T) {
+	s, _ := openTest(t)
+	set, created, err := s.OpenSet(ctx, 414419, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created {
+		t.Error("the first set wasn't reported as started")
+	}
+	if again, created, err := s.OpenSet(ctx, 414419, 2); err != nil || again != set || created {
+		t.Errorf("the open set again: %d, %v; want %d", again, err, set)
+	}
+	if _, _, err := s.OpenSet(ctx, 414419, 3); !errors.Is(err, jobs.ErrSetUnsure) {
+		t.Errorf("another part count: err = %v, want ErrSetUnsure", err)
+	}
+	other, _, _ := s.OpenSet(ctx, 152, 2)
+	if other == set {
+		t.Error("another movie got the same set")
+	}
+
+	j, _ := s.CreateJob(ctx, "/dev/sr0")
+	j.Part = &jobs.Part{Set: set, Number: 1, Of: 2}
+	if err := s.Move(ctx, j, jobs.WaitingForSet, "waiting"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Job(ctx, j.ID)
+	if got.Part == nil || *got.Part != (jobs.Part{Set: set, Number: 1, Of: 2}) {
+		t.Errorf("part read back as %+v", got.Part)
+	}
+	if w, _ := s.WaitingJobs(ctx); len(w) != 1 || w[0].ID != j.ID {
+		t.Errorf("waiting jobs %v", w)
+	}
+	// A waiting part holds no drive, so the dashboard lists it with the
+	// recent jobs.
+	if r, _ := s.RecentJobs(ctx, 10); len(r) != 1 || r[0].ID != j.ID {
+		t.Errorf("a waiting part isn't in the recent jobs: %v", r)
+	}
+	if parts, _ := s.SetJobs(ctx, set); len(parts) != 1 || parts[0].ID != j.ID {
+		t.Errorf("set jobs %v", parts)
+	}
+
+	if err := s.CloseSet(ctx, set, false); err != nil {
+		t.Fatal(err)
+	}
+	if next, _, _ := s.OpenSet(ctx, 414419, 3); next == set {
+		t.Error("a closed set was reopened")
+	}
+}
+
+// The database refuses a second live disc for one part number and a second
+// part joining the same set; a cancelled disc gives its number back.
+func TestSetConstraints(t *testing.T) {
+	s, _ := openTest(t)
+	set, _, _ := s.OpenSet(ctx, 414419, 2)
+	one, _ := s.CreateJob(ctx, "/dev/sr0")
+	one.Part = &jobs.Part{Set: set, Number: 1, Of: 2}
+	s.Move(ctx, one, jobs.WaitingForSet, "")
+	// Another drive: a joining part holds its drive, as any import does.
+	two, _ := s.CreateJob(ctx, "/dev/sr1")
+	two.Part = &jobs.Part{Set: set, Number: 1, Of: 2}
+	if err := s.Move(ctx, two, jobs.Ripping, ""); !errors.Is(err, jobs.ErrPartTaken) {
+		t.Errorf("part 1 twice: err = %v, want ErrPartTaken", err)
+	}
+	two.Part.Number = 2
+	if err := s.Move(ctx, two, jobs.WaitingForSet, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Move(ctx, one, jobs.Joining, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Move(ctx, two, jobs.Joining, ""); !errors.Is(err, jobs.ErrSetJoining) {
+		t.Errorf("a second joiner: err = %v, want ErrSetJoining", err)
+	}
+	s.Move(ctx, one, jobs.Cancelled, "")
+	three, _ := s.CreateJob(ctx, "/dev/sr0")
+	three.Part = &jobs.Part{Set: set, Number: 1, Of: 2}
+	if err := s.Move(ctx, three, jobs.Ripping, ""); err != nil {
+		t.Errorf("part 1 after its disc was cancelled: %v", err)
+	}
+}
+
+// A part joining its set, or importing the joined file, doesn't hold its
+// drive: the join reads only staging. A disc that is the whole movie still
+// holds it while importing.
+func TestAJoiningPartFreesTheDrive(t *testing.T) {
+	s, _ := openTest(t)
+	set, _, _ := s.OpenSet(ctx, 414419, 2)
+	for _, st := range []jobs.State{jobs.Joining, jobs.Importing} {
+		j, err := s.CreateJob(ctx, "/dev/sr0")
+		if err != nil {
+			t.Fatalf("%s: %v", st, err)
+		}
+		j.Part = &jobs.Part{Set: set, Number: 1, Of: 2}
+		if err := s.Move(ctx, j, st, ""); err != nil {
+			t.Fatal(err)
+		}
+		next, err := s.CreateJob(ctx, "/dev/sr0")
+		if err != nil {
+			t.Errorf("a part %s holds the drive: %v", st, err)
+			continue
+		}
+		s.Move(ctx, next, jobs.Cancelled, "")
+		s.Move(ctx, j, jobs.Cancelled, "")
+	}
+	whole, _ := s.CreateJob(ctx, "/dev/sr0")
+	s.Move(ctx, whole, jobs.Importing, "")
+	if _, err := s.CreateJob(ctx, "/dev/sr0"); !errors.Is(err, jobs.ErrDriveBusy) {
+		t.Errorf("a whole movie importing: err = %v, want ErrDriveBusy", err)
+	}
+}

@@ -166,7 +166,7 @@ func TestADiscGoesFromTrayToRadarr(t *testing.T) {
 		t.Errorf("suggested titles %v, want [0] (the longest)", waiting.Titles)
 	}
 
-	if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Direct); err != nil {
+	if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Direct, nil); err != nil {
 		t.Fatal(err)
 	}
 	w.waitFor(t, j.ID, jobs.Done)
@@ -191,7 +191,7 @@ func TestShutdownMidRipThenRestartFinishesTheJob(t *testing.T) {
 	ctx := context.Background()
 	j, _ := w.app.DiscInserted(ctx, "/dev/sr0")
 	waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
-	w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Direct)
+	w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Direct, nil)
 	w.waitFor(t, j.ID, jobs.Ripping)
 	time.Sleep(150 * time.Millisecond) // part-way through
 
@@ -236,7 +236,7 @@ func TestEjectOnlyWhenDone(t *testing.T) {
 		ctx := context.Background()
 		j, _ := w.app.DiscInserted(ctx, "/dev/sr0")
 		waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
-		w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Direct)
+		w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Direct, nil)
 		want := jobs.Done
 		if fail {
 			want = jobs.Failed
@@ -262,7 +262,7 @@ func TestADiscInsertedWhileBusyStartsLater(t *testing.T) {
 	ctx := context.Background()
 	first, _ := w.app.DiscInserted(ctx, "/dev/sr0")
 	waiting := w.waitFor(t, first.ID, jobs.NeedsYou)
-	if err := w.app.Approve(ctx, first.ID, waiting.Titles, nil, nil, jobs.Direct); err != nil {
+	if err := w.app.Approve(ctx, first.ID, waiting.Titles, nil, nil, jobs.Direct, nil); err != nil {
 		t.Fatal(err)
 	}
 	w.waitFor(t, first.ID, jobs.Ripping)
@@ -349,7 +349,7 @@ func TestARemovedDiscForgetsAQueuedDisc(t *testing.T) {
 	ctx := context.Background()
 	first, _ := w.app.DiscInserted(ctx, "/dev/sr0")
 	waiting := w.waitFor(t, first.ID, jobs.NeedsYou)
-	if err := w.app.Approve(ctx, first.ID, waiting.Titles, nil, nil, jobs.Direct); err != nil {
+	if err := w.app.Approve(ctx, first.ID, waiting.Titles, nil, nil, jobs.Direct, nil); err != nil {
 		t.Fatal(err)
 	}
 	w.waitFor(t, first.ID, jobs.Ripping)
@@ -392,7 +392,7 @@ func (w *world) rip(t *testing.T, want jobs.State) *jobs.Job {
 		t.Fatal(err)
 	}
 	waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
-	if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Direct); err != nil {
+	if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Direct, nil); err != nil {
 		t.Fatal(err)
 	}
 	done := w.waitFor(t, j.ID, want)
@@ -476,7 +476,7 @@ func TestADiscsOwnLanguagesAreUsedForItsRip(t *testing.T) {
 	}
 	waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
 	disc := &settings.Languages{Audio: []string{"jpn"}, Subtitles: []string{"eng"}, ForcedOnly: true}
-	if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, disc, jobs.Direct); err != nil {
+	if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, disc, jobs.Direct, nil); err != nil {
 		t.Fatal(err)
 	}
 	done := w.waitFor(t, j.ID, jobs.Done)
@@ -507,7 +507,7 @@ func TestApproveRefusesBadDiscLanguages(t *testing.T) {
 	j, _ := w.app.DiscInserted(ctx, "/dev/sr0")
 	waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
 	for _, bad := range []*settings.Languages{{}, {Audio: []string{"xx"}}, {Audio: []string{"eng", "eng"}}} {
-		if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, bad, jobs.Direct); err == nil {
+		if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, bad, jobs.Direct, nil); err == nil {
 			t.Errorf("languages %+v were accepted", bad)
 		}
 	}
@@ -669,7 +669,7 @@ func TestBackupAndRemuxEndToEnd(t *testing.T) {
 	fallbackScenario(t, w)
 	j, _ := w.app.DiscInserted(ctx, "/dev/sr0")
 	waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
-	if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Backup); err != nil {
+	if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Backup, nil); err != nil {
 		t.Fatal(err)
 	}
 	w.waitFor(t, j.ID, jobs.Done)
@@ -680,5 +680,90 @@ func TestBackupAndRemuxEndToEnd(t *testing.T) {
 	}
 	if !slices.Contains(states, jobs.BackingUp) || !slices.Contains(states, jobs.Remuxing) || len(w.radarr.Imports()) != 1 {
 		t.Errorf("states %v, %d imports", states, len(w.radarr.Imports()))
+	}
+}
+
+// A disc that becomes a part waiting for its set is ejected, as a finished
+// disc is: the next disc goes in. A waiting part run again at the next start
+// isn't ejected again: the drive may hold the next disc by then.
+func TestAWaitingPartIsEjectedOnce(t *testing.T) {
+	w := newWorld(t, 0, "")
+	var mu sync.Mutex
+	ejected := 0
+	w.app.Eject = func(string) error { mu.Lock(); ejected++; mu.Unlock(); return nil }
+	ctx := context.Background()
+	j, _ := w.app.DiscInserted(ctx, "/dev/sr0")
+	waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
+	if err := w.app.Approve(ctx, j.ID, waiting.Titles[:1], nil, nil, jobs.Direct, &jobs.Part{Number: 1, Of: 2}); err != nil {
+		t.Fatal(err)
+	}
+	w.waitFor(t, j.ID, jobs.WaitingForSet)
+	w.app.Wait(5 * time.Second)
+	if err := w.app.Resume(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.app.Wait(5 * time.Second)
+	mu.Lock()
+	defer mu.Unlock()
+	if ejected != 1 {
+		t.Errorf("ejected %d times, want once", ejected)
+	}
+}
+
+// A two-disc movie through the real steps (decisions D74-D81): disc 1 waits
+// without holding the drive, disc 2 goes in, the fake mkvmerge joins both
+// rips, and Radarr gets one file, as long as the two parts together.
+func TestTwoDiscMovieEndToEnd(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, 0, "")
+	exe, _ := os.Executable()
+	w.steps.Mkvmerge = exe
+	w.steps.FreeSpace = func(string) (int64, error) { return 1 << 50, nil }
+	t.Setenv(fake.MkvmergeEnvVar, "on")
+
+	var parts []int64
+	for n := 1; n <= 2; n++ {
+		j, err := w.app.DiscInserted(ctx, "/dev/sr0")
+		if err != nil {
+			t.Fatalf("disc %d: %v", n, err)
+		}
+		waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
+		if err := w.app.Approve(ctx, j.ID, waiting.Titles[:1], nil, nil, jobs.Direct, &jobs.Part{Number: n, Of: 2}); err != nil {
+			t.Fatal(err)
+		}
+		parts = append(parts, j.ID)
+		if n == 1 {
+			w.waitFor(t, j.ID, jobs.WaitingForSet)
+			w.app.Wait(5 * time.Second)
+		}
+	}
+	w.waitFor(t, parts[1], jobs.Done)
+	w.waitFor(t, parts[0], jobs.Done)
+	if n := len(w.radarr.Imports()); n != 1 {
+		t.Fatalf("%d imports, want 1", n)
+	}
+	files, _ := filepath.Glob(filepath.Join(w.radarr.Library, "*.mkv"))
+	if len(files) != 1 {
+		t.Fatalf("the library holds %v", files)
+	}
+	if info, err := os.Stat(files[0]); err != nil || info.Size() != 2<<20 {
+		t.Errorf("the imported file: %v, %v; want both parts (2 MiB)", info, err)
+	}
+}
+
+// A joiner that finishes doesn't eject a drive another job is using: a set's
+// join holds no drive, so the next disc may be in it and ripping by then.
+func TestNoEjectWhileAnotherJobHasTheDrive(t *testing.T) {
+	w := newWorld(t, 0, "")
+	ctx := context.Background()
+	next, err := w.store.CreateJob(ctx, "/dev/sr0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !w.app.driveInUse("/dev/sr0", next.ID+1) {
+		t.Error("a drive with another active job counted as free")
+	}
+	if w.app.driveInUse("/dev/sr0", next.ID) || w.app.driveInUse("/dev/sr1", next.ID+1) {
+		t.Error("a drive held only by the job itself, or by nobody, counted as in use")
 	}
 }

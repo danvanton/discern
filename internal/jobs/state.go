@@ -24,10 +24,14 @@ const (
 	BackingUp   State = "backing_up"  // makemkvcon backup copies the disc (D11)
 	Remuxing    State = "remuxing"    // mkvmerge builds the MKVs from the backup
 	Verifying   State = "verifying"   // checking the files against the scan
-	Importing   State = "importing"   // handing the files to Radarr or the library
-	Done        State = "done"
-	Failed      State = "failed"
-	Cancelled   State = "cancelled"
+	// A part of a multi-disc movie, verified, waiting for the other parts
+	// (decisions D74-D81). It doesn't hold the drive.
+	WaitingForSet State = "waiting_for_set"
+	Joining       State = "joining"   // mkvmerge appends the set's parts into one file
+	Importing     State = "importing" // handing the files to Radarr or the library
+	Done          State = "done"
+	Failed        State = "failed"
+	Cancelled     State = "cancelled"
 )
 
 // transitions lists, for each state, the states a job may move to next. It is
@@ -46,12 +50,16 @@ var transitions = map[State][]State{
 	// NeedsYou: staging hasn't the space for a backup (decision D68).
 	BackingUp: {Remuxing, NeedsYou, Failed, Cancelled},
 	Remuxing:  {Verifying, Failed, Cancelled},
-	Verifying: {Importing, Failed, Cancelled},
+	Verifying: {Importing, WaitingForSet, Failed, Cancelled},
+	// The last part to arrive joins the set; the others end Done once it
+	// has imported the joined file (decision D76).
+	WaitingForSet: {Joining, Done, Cancelled},
+	Joining:       {Importing, Failed, Cancelled},
 	// No Cancelled: an import that has started must finish or fail, so
 	// Radarr and Discern never disagree about where the file is.
 	Importing: {Done, Failed},
 	// Retry resumes at the step that failed, or rescans from the start.
-	Failed:    {Detected, Ripping, BackingUp, Remuxing, Verifying, Importing, Cancelled},
+	Failed:    {Detected, Ripping, BackingUp, Remuxing, Verifying, Joining, Importing, Cancelled},
 	Done:      nil,
 	Cancelled: nil,
 }
@@ -59,7 +67,7 @@ var transitions = map[State][]State{
 // AllStates returns every state, in the order a job meets them.
 func AllStates() []State {
 	return []State{Detected, Scanning, Identifying, Selecting, NeedsYou, Ripping,
-		Stalled, BackingUp, Remuxing, Verifying, Importing, Done, Failed, Cancelled}
+		Stalled, BackingUp, Remuxing, Verifying, WaitingForSet, Joining, Importing, Done, Failed, Cancelled}
 }
 
 // CanMove reports whether a job may go from one state to another.
@@ -76,8 +84,14 @@ func CanMove(from, to State) bool {
 func (s State) Terminal() bool { return s == Done || s == Cancelled }
 
 // Active states hold the drive: no other job may start on it. Failed is not
-// active (the drive is free for the next disc) until the job is retried.
-func (s State) Active() bool { return !s.Terminal() && s != Failed }
+// active (the drive is free for the next disc) until the job is retried, and
+// neither are WaitingForSet and Joining: a part's disc is done, the next part
+// goes in the same drive, and the join reads only staging. (A joining part's
+// import doesn't hold the drive either; the database's index knows it by its
+// set, since Importing alone can't tell.)
+func (s State) Active() bool {
+	return !s.Terminal() && s != Failed && s != WaitingForSet && s != Joining
+}
 
 // Valid reports whether s is one of the states above, for values read back
 // from the database.

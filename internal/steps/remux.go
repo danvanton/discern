@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/danvanton/discern/internal/format"
 	"github.com/danvanton/discern/internal/jobs"
@@ -310,10 +311,20 @@ type sourceTrack struct {
 
 // identify reads a playlist's or clip's tracks with "mkvmerge -J".
 func (s *Steps) identify(ctx context.Context, src string) ([]sourceTrack, error) {
+	tracks, _, err := s.probe(ctx, src)
+	return tracks, err
+}
+
+// probe reads a file's tracks and length with "mkvmerge -J". A file with no
+// video is an error.
+func (s *Steps) probe(ctx context.Context, src string) ([]sourceTrack, time.Duration, error) {
 	out, runErr := exec.CommandContext(ctx, s.Mkvmerge, "-J", src).Output()
 	var id struct {
 		Container struct {
 			Recognized bool `json:"recognized"`
+			Properties struct {
+				Duration int64 `json:"duration"` // nanoseconds
+			} `json:"properties"`
 		} `json:"container"`
 		Tracks []struct {
 			ID         int    `json:"id"`
@@ -326,18 +337,18 @@ func (s *Steps) identify(ctx context.Context, src string) ([]sourceTrack, error)
 	}
 	if err := json.Unmarshal(out, &id); err != nil || !id.Container.Recognized {
 		if runErr != nil {
-			return nil, fmt.Errorf("mkvmerge couldn't read %s: %w", filepath.Base(src), runErr)
+			return nil, 0, fmt.Errorf("mkvmerge couldn't read %s: %w", filepath.Base(src), runErr)
 		}
-		return nil, fmt.Errorf("mkvmerge doesn't recognise %s", filepath.Base(src))
+		return nil, 0, fmt.Errorf("mkvmerge doesn't recognise %s", filepath.Base(src))
 	}
 	var tracks []sourceTrack
 	for _, t := range id.Tracks {
 		tracks = append(tracks, sourceTrack{ID: t.ID, Type: t.Type, Codec: t.Codec, Lang: lang.Canonical(t.Properties.Language)})
 	}
 	if !slices.ContainsFunc(tracks, func(t sourceTrack) bool { return t.Type == "video" }) {
-		return nil, fmt.Errorf("mkvmerge finds no video in %s", filepath.Base(src))
+		return nil, 0, fmt.Errorf("mkvmerge finds no video in %s", filepath.Base(src))
 	}
-	return tracks, nil
+	return tracks, time.Duration(id.Container.Properties.Duration), nil
 }
 
 // chooseTracks applies the language rule to mkvmerge's tracks (decision
@@ -440,7 +451,12 @@ func (s *Steps) mkvmerge(ctx context.Context, src, out string, tracks []sourceTr
 		order = append(order, fmt.Sprintf("0:%d", k.id))
 	}
 	args = append(args, "--track-order", strings.Join(order, ","), src)
+	return s.runMkvmerge(ctx, args, progress)
+}
 
+// runMkvmerge runs mkvmerge with args in GUI mode, passing its progress on.
+// Exit status 1 is a warning: the file is written.
+func (s *Steps) runMkvmerge(ctx context.Context, args []string, progress func(float64)) error {
 	cmd := exec.CommandContext(ctx, s.Mkvmerge, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

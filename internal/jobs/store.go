@@ -36,6 +36,24 @@ type Store interface {
 	// LastResult returns the result of the latest attempt with this
 	// strategy on this disc and MakeMKV version, or "" if there was none.
 	LastResult(ctx context.Context, disc, makemkv string, s Strategy) (string, error)
+
+	// Sets of a multi-disc movie (decisions D76, D78). OpenSet returns the
+	// open set for the movie with this many parts, starting one if there is
+	// none (created then says so); two open sets for the movie, or one with
+	// another part count, is ErrSetUnsure. Move saves a job's Part, and
+	// fails with ErrPartTaken when another live job of the set already holds
+	// that part number, or ErrSetJoining when another part is joining it
+	// already.
+	OpenSet(ctx context.Context, tmdbID, parts int) (set int64, created bool, err error)
+	// SetJobs returns the set's jobs that aren't cancelled, by part number.
+	SetJobs(ctx context.Context, set int64) ([]*Job, error)
+	// WaitingJobs returns the parts waiting for the rest of their set or
+	// joining it, oldest first: neither holds a drive, so ActiveJobs leaves
+	// them out.
+	WaitingJobs(ctx context.Context) ([]*Job, error)
+	// CloseSet records that a set was imported or cancelled, so a new disc
+	// of the movie starts a new set.
+	CloseSet(ctx context.Context, set int64, cancelled bool) error
 }
 
 var (
@@ -54,6 +72,12 @@ var (
 	// ErrDiscChanged is returned by Steps.CheckDisc when the drive holds a
 	// different disc from the one the job scanned.
 	ErrDiscChanged = errors.New("the disc in the drive is not the one this job scanned")
+	// Multi-disc sets (decisions D77, D78): a part number another disc of
+	// the set already holds, a set that can't be told apart, and a second
+	// part trying to join a set that is being joined.
+	ErrPartTaken  = errors.New("another disc of this set already is that part")
+	ErrSetUnsure  = errors.New("can't tell which set this disc belongs to")
+	ErrSetJoining = errors.New("another part is joining the set")
 )
 
 // NotStarted marks a step's error from before its work began, such as a

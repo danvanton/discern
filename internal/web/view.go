@@ -62,7 +62,7 @@ const (
 // it can take minutes, which would inflate the estimate for the whole rip.
 func timingFor(j *jobs.Job, events []jobs.Event, now, ripStart time.Time) timing {
 	switch j.State {
-	case jobs.Scanning, jobs.Ripping, jobs.BackingUp, jobs.Remuxing, jobs.Verifying, jobs.Importing:
+	case jobs.Scanning, jobs.Ripping, jobs.BackingUp, jobs.Remuxing, jobs.Verifying, jobs.Joining, jobs.Importing:
 	default:
 		return timing{}
 	}
@@ -131,7 +131,9 @@ var stepList = []struct {
 }{
 	{"Read the disc", []jobs.State{jobs.Detected, jobs.Scanning, jobs.Identifying, jobs.Selecting, jobs.NeedsYou}, jobs.Scanning},
 	{"Rip", []jobs.State{jobs.Ripping, jobs.Stalled, jobs.BackingUp, jobs.Remuxing}, jobs.Ripping},
-	{"Check the rip", []jobs.State{jobs.Verifying}, jobs.Verifying},
+	// A part of a set waits for the other discs, and the last joins them,
+	// after its check (decisions D76, D81).
+	{"Check the rip", []jobs.State{jobs.Verifying, jobs.WaitingForSet, jobs.Joining}, jobs.Verifying},
 	{"Import to Radarr", []jobs.State{jobs.Importing}, jobs.Importing},
 }
 

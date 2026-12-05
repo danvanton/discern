@@ -53,6 +53,7 @@ type fakeBackend struct {
 	searched      string
 	bundles       map[string]string // diagnostics bundle name → folder
 	discIndex     *discdb.Index
+	part          *jobs.Part // the part the last approval gave
 }
 
 func newBackend() *fakeBackend {
@@ -109,12 +110,22 @@ func (f *fakeBackend) DiscInserted(_ context.Context, d string) (*jobs.Job, erro
 	f.scanned = d
 	return &jobs.Job{ID: 9}, nil
 }
-func (f *fakeBackend) Approve(_ context.Context, id int64, titles []int, m *jobs.Movie, l *settings.Languages, s jobs.Strategy) error {
+func (f *fakeBackend) Approve(_ context.Context, id int64, titles []int, m *jobs.Movie, l *settings.Languages, s jobs.Strategy, p *jobs.Part) error {
 	if f.failNext != nil {
 		return f.failNext
 	}
-	f.approved, f.movie, f.discLangs, f.strategy = titles, m, l, s
+	f.approved, f.movie, f.discLangs, f.strategy, f.part = titles, m, l, s, p
 	return nil
+}
+func (f *fakeBackend) SetJobs(_ context.Context, set int64) ([]*jobs.Job, error) {
+	var out []*jobs.Job
+	for _, j := range f.jobs {
+		if j.Part != nil && j.Part.Set == set {
+			out = append(out, j)
+		}
+	}
+	slices.SortFunc(out, func(a, b *jobs.Job) int { return a.Part.Number - b.Part.Number })
+	return out, nil
 }
 func (f *fakeBackend) RetryWithBackup(_ context.Context, id int64) error {
 	f.retriedBackup = id
@@ -135,6 +146,9 @@ func (f *fakeBackend) Cancel(context.Context, int64) error     { return f.failNe
 func (f *fakeBackend) LookupMovie(_ context.Context, id int) (*jobs.Movie, error) {
 	if id == 559 {
 		return &jobs.Movie{TMDbID: 559, Title: "Spider-Man 3", Year: 2007}, nil
+	}
+	if id == 12444 {
+		return &jobs.Movie{TMDbID: 12444, Title: "Harry Potter and the Deathly Hallows: Part 1", Year: 2010, Runtime: 146}, nil
 	}
 	return nil, errors.New("TMDb has no such movie")
 }
@@ -1178,5 +1192,82 @@ func TestBackingUpShowsProgress(t *testing.T) {
 	b.jobs[2].State = jobs.Remuxing
 	if _, body := get(t, srv, "/jobs/2"); !strings.Contains(body, "Remuxing 42%") || strings.Contains(body, "measuring") {
 		t.Error("a remux's page: wrong words, or a speed it can't have")
+	}
+}
+
+// The review page's "Part _ of _" (decision D75): ticked and filled in when
+// the disc's name and its main title's length say it is a part, unticked
+// otherwise; the approval passes the part on, or a zero Part when unticked.
+func TestReviewSuggestsAPart(t *testing.T) {
+	b := newBackend()
+	half := &makemkv.Disc{Name: "Kill Bill: The Whole Bloody Affair Disc 1", Volume: "THE_WHOLE_BLOODY_AFFAIR_UHD_D1",
+		Titles: []makemkv.Title{{Index: 4, Duration: 112*time.Minute + 43*time.Second, SizeBytes: 78 << 30, SourceFile: "00001.mpls"}}}
+	b.jobs[5] = &jobs.Job{ID: 5, Drive: "/dev/sr0", State: jobs.NeedsYou, Disc: half, Titles: []int{4},
+		Movie: &jobs.Movie{TMDbID: 414419, Title: "Kill Bill: The Whole Bloody Affair", Year: 2011, Runtime: 247}}
+	srv := newServer(t, b)
+	_, body := get(t, srv, "/jobs/5")
+	for _, want := range []string{`name="is_part" value="on" id="is-part" checked`, `name="part" min="1" max="9" value="1"`, `name="parts" min="2" max="9" value="2"`, "Discern thinks so", "1:52:43 of the film"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the review page lacks %q", want)
+		}
+	}
+	// Nothing in the part control is required: without toggle.js the
+	// fieldset isn't disabled, and a required empty number would block
+	// every approval. The server checks the numbers.
+	if strings.Contains(body, "required") {
+		t.Error("the review page has a required field")
+	}
+	// The review page can cancel too, the set for a part.
+	if _, body := get(t, srv, "/jobs/1"); !strings.Contains(body, `action="/jobs/1/cancel"`) || !strings.Contains(body, "Cancel job") {
+		t.Error("the review page has no Cancel")
+	}
+	b.jobs[5].Part = &jobs.Part{Set: 7, Number: 1, Of: 2}
+	if _, body := get(t, srv, "/jobs/5"); !strings.Contains(body, "Cancel the set") {
+		t.Error("a part's review page doesn't say Cancel the set")
+	}
+	b.jobs[5].Part = nil
+
+	// The suggestion judges the movie picked on the page: "D1" with no
+	// movie suggests a part, but the picked film's runtime says the disc
+	// holds all of it.
+	b.jobs[6] = &jobs.Job{ID: 6, Drive: "/dev/sr0", State: jobs.NeedsYou, Titles: []int{0},
+		Disc: &makemkv.Disc{Volume: "HP7_D1", Titles: []makemkv.Title{{Index: 0, Duration: 146 * time.Minute, SourceFile: "00800.mpls"}}}}
+	if _, body := get(t, srv, "/jobs/6"); !strings.Contains(body, `id="is-part" checked`) {
+		t.Error("D1 with no movie isn't suggested as a part")
+	}
+	if _, body := get(t, srv, "/jobs/6?tmdb=12444"); strings.Contains(body, `id="is-part" checked`) {
+		t.Error("the picked film's runtime didn't count")
+	}
+	if _, body := get(t, srv, "/jobs/1"); strings.Contains(body, `id="is-part" checked`) {
+		t.Error("a whole movie's disc is suggested as a part")
+	}
+
+	do(t, srv, "POST", "/jobs/5/approve", url.Values{"title": {"4"}, "is_part": {"on"}, "part": {"1"}, "parts": {"2"}}, true, nil)
+	if b.part == nil || *b.part != (jobs.Part{Number: 1, Of: 2}) {
+		t.Errorf("approved as part %+v, want 1 of 2", b.part)
+	}
+	do(t, srv, "POST", "/jobs/1/approve", url.Values{"title": {"0"}}, true, nil)
+	if b.part == nil || *b.part != (jobs.Part{}) {
+		t.Errorf("unticked: part %+v, want the zero Part (the whole movie)", b.part)
+	}
+	resp, body := do(t, srv, "POST", "/jobs/5/approve", url.Values{"title": {"4"}, "is_part": {"on"}, "part": {""}, "parts": {"2"}}, true, nil)
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(body, "part number") {
+		t.Errorf("no part number: %d", resp.StatusCode)
+	}
+}
+
+// A part's page lists the set's discs, those not ripped yet too, and its
+// cancel button says it cancels the set (decision D80).
+func TestAPartsPageShowsTheSet(t *testing.T) {
+	b := newBackend()
+	b.jobs[5] = &jobs.Job{ID: 5, Drive: "/dev/sr0", State: jobs.WaitingForSet, Titles: []int{0},
+		Movie: &jobs.Movie{TMDbID: 414419, Title: "Kill Bill: The Whole Bloody Affair", Year: 2011},
+		Part:  &jobs.Part{Set: 7, Number: 1, Of: 2}}
+	srv := newServer(t, b)
+	_, body := get(t, srv, "/jobs/5")
+	for _, want := range []string{"The movie's discs", `<a href="/jobs/5">job 5</a>`, "Part 1 of 2: waiting for the other discs", "Part 2: <span class=\"muted\">not ripped yet", "Cancel the set"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the part's page lacks %q", want)
+		}
 	}
 }

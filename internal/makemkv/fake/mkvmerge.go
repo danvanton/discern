@@ -34,6 +34,14 @@ var fileTracks = []map[string]any{
 	{"id": 2, "type": "subtitles", "codec": "HDMV PGS", "properties": map[string]any{"language": "eng"}},
 }
 
+// frenchFileTracks is fileTracks with French audio: an MKV whose tracks
+// don't line up with fileTracks'.
+var frenchFileTracks = []map[string]any{
+	{"id": 0, "type": "video", "codec": "HEVC/H.265/MPEG-H", "properties": map[string]any{"language": "und"}},
+	{"id": 1, "type": "audio", "codec": "TrueHD Atmos", "properties": map[string]any{"language": "fre"}},
+	{"id": 2, "type": "subtitles", "codec": "HDMV PGS", "properties": map[string]any{"language": "eng"}},
+}
+
 // writeOptions are the options Discern passes when it writes a file, each
 // with the form of its value (nil: no value), as the image's mkvmerge v92
 // lists them (--default-track-flag <TID[:bool]>, checked in its binary on
@@ -50,10 +58,15 @@ var writeOptions = map[string]*regexp.Regexp{
 	"--track-order":        regexp.MustCompile(`^0:[0-9]+(,0:[0-9]+)*$`),
 }
 
-// Mkvmerge is the fake mkvmerge. It understands the two uses Discern has:
-// "-J <file>" identifies a playlist, clip or MKV; "--gui-mode -o <out> ...
-// <source>" writes out as large as the backup's stream file, with GUI-mode
-// progress lines.
+// otherTracks marks an MKV the fake identifies with fileTracks' French
+// version, for tests of parts whose tracks don't line up.
+const otherTracks = "other-tracks"
+
+// Mkvmerge is the fake mkvmerge. It understands the uses Discern has:
+// "-J <file>" identifies a playlist, clip or MKV (an MKV is 1 ms long per
+// byte); "--gui-mode -o <out> ... <source>" writes out as large as the
+// backup's stream file, and "--gui-mode -o <out> a.mkv + b.mkv" appends the
+// MKVs, both with GUI-mode progress lines.
 func Mkvmerge(args []string, stdout, stderr io.Writer) int {
 	if log := os.Getenv(MkvmergeEnvVar); log != "" && log != "on" {
 		if f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
@@ -61,64 +74,83 @@ func Mkvmerge(args []string, stdout, stderr io.Writer) int {
 			f.Close()
 		}
 	}
+	fail := func(format string, a ...any) int {
+		fmt.Fprintf(stderr, "fake mkvmerge: "+format+"\n", a...)
+		return 2
+	}
 	if len(args) == 2 && args[0] == "-J" {
-		tracks := sourceTracks
+		info, err := os.Stat(args[1])
+		if err != nil {
+			return fail("%v", err)
+		}
+		tracks, props := sourceTracks, map[string]any{}
 		if strings.HasSuffix(strings.ToLower(args[1]), ".mkv") {
 			tracks = fileTracks
-		}
-		if _, err := os.Stat(args[1]); err != nil {
-			fmt.Fprintf(stderr, "fake mkvmerge: %v\n", err)
-			return 2
+			if strings.Contains(filepath.Base(args[1]), otherTracks) {
+				tracks = frenchFileTracks
+			}
+			props["duration"] = info.Size() * 1_000_000 // ns: 1 ms per byte
 		}
 		json.NewEncoder(stdout).Encode(map[string]any{
-			"container": map[string]any{"recognized": true, "supported": true},
+			"container": map[string]any{"recognized": true, "supported": true, "properties": props},
 			"tracks":    tracks,
 		})
 		return 0
 	}
+	// Options first, then the sources: one, or MKVs joined by "+".
 	var out string
-	for i := 0; i < len(args)-1; i++ { // the last argument is the source
+	i := 0
+	for ; i < len(args) && strings.HasPrefix(args[i], "-"); i++ {
 		value, known := writeOptions[args[i]]
 		if !known {
-			fmt.Fprintf(stderr, "fake mkvmerge: Error: unknown option or argument %q\n", args[i])
-			return 2
+			return fail("Error: unknown option %q", args[i])
 		}
 		if value == nil {
 			continue
 		}
-		if i+1 >= len(args)-1 || !value.MatchString(args[i+1]) {
-			fmt.Fprintf(stderr, "fake mkvmerge: Error: %s needs a value like %s\n", args[i], value)
-			return 2
+		if i+1 >= len(args) || !value.MatchString(args[i+1]) {
+			return fail("Error: %s needs a value like %s", args[i], value)
 		}
 		if args[i] == "-o" {
 			out = args[i+1]
 		}
 		i++
 	}
-	if out == "" || len(args) == 0 {
-		fmt.Fprintln(stderr, "fake mkvmerge: usage: -J <file> | --gui-mode -o <out> ... <source>")
-		return 2
+	var sources []string
+	for k, a := range args[i:] {
+		if (k%2 == 1) != (a == "+") {
+			return fail("Error: sources must be joined by \"+\", got %q", args[i:])
+		}
+		if a != "+" {
+			sources = append(sources, a)
+		}
 	}
-	src := args[len(args)-1]
-	stream := filepath.Join(filepath.Dir(filepath.Dir(src)), "STREAM", "00000.m2ts")
-	in, err := os.Open(stream)
-	if err != nil {
-		fmt.Fprintf(stderr, "fake mkvmerge: %v\n", err)
-		return 2
+	if out == "" || len(sources) == 0 {
+		return fail("usage: -J <file> | --gui-mode -o <out> ... <source> [+ <source>...]")
 	}
-	defer in.Close()
+	// One playlist or clip: the backup's stream file stands in for it.
+	inputs := sources
+	if len(sources) == 1 && !strings.HasSuffix(strings.ToLower(sources[0]), ".mkv") {
+		inputs = []string{filepath.Join(filepath.Dir(filepath.Dir(sources[0])), "STREAM", "00000.m2ts")}
+	}
 	f, err := os.Create(out)
 	if err != nil {
-		fmt.Fprintf(stderr, "fake mkvmerge: %v\n", err)
-		return 2
+		return fail("%v", err)
 	}
 	defer f.Close()
 	for _, pct := range []int{0, 50} {
 		fmt.Fprintf(stdout, "#GUI#progress %d%%\n", pct)
 	}
-	if _, err := io.Copy(f, in); err != nil {
-		fmt.Fprintf(stderr, "fake mkvmerge: %v\n", err)
-		return 2
+	for _, name := range inputs {
+		in, err := os.Open(name)
+		if err != nil {
+			return fail("%v", err)
+		}
+		_, err = io.Copy(f, in)
+		in.Close()
+		if err != nil {
+			return fail("%v", err)
+		}
 	}
 	fmt.Fprintln(stdout, "#GUI#progress 100%")
 	fmt.Fprintln(stdout, "Multiplexing took 1 second.")

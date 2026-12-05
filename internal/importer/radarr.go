@@ -150,7 +150,7 @@ func pickMovie(results []radarr.Movie, term string, year int) *jobs.Movie {
 		return nil
 	}
 	m := results[pick]
-	return &jobs.Movie{TMDbID: m.TMDbID, Title: m.Title, Year: m.Year}
+	return &jobs.Movie{TMDbID: m.TMDbID, Title: m.Title, Year: m.Year, Runtime: m.Minutes()}
 }
 
 // Import hands the rip in dir to Radarr and checks that Radarr filed it.

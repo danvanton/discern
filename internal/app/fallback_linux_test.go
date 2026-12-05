@@ -24,7 +24,7 @@ func TestAStalledRipFinishesThroughTheFallback(t *testing.T) {
 		StallAfter: 2 * time.Second, HangAfter: 20 * time.Second}
 	j, _ := w.app.DiscInserted(ctx, "/dev/sr0")
 	waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
-	if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Direct); err != nil {
+	if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Direct, nil); err != nil {
 		t.Fatal(err)
 	}
 	done := w.waitFor(t, j.ID, jobs.Done)

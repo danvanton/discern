@@ -84,16 +84,20 @@ var funcs = template.FuncMap{
 		return jobs.CanMove(s, jobs.Cancelled) && s != jobs.Failed
 	},
 	// copying: a step that writes the movie, with a progress bar and
-	// speeds: a rip, or a backup and its remux (decision D65).
+	// speeds: a rip, or a backup and its remux (decision D65), or a set's
+	// join. remuxing: an mkvmerge step, which doesn't read the disc, so it
+	// has no drive speeds.
 	"copying":   copying,
-	"remuxing":  func(s jobs.State) bool { return s == jobs.Remuxing },
+	"remuxing":  func(s jobs.State) bool { return s == jobs.Remuxing || s == jobs.Joining },
 	"remuxable": remuxable,
-	"live":      func(s jobs.State) bool { return s.Active() && s != jobs.NeedsYou },
-	"name":      jobName,
-	"explain":   explain,
-	"doing":     doing,
-	"tray":      trayLabel,
-	"minutes":   format.Minutes,
+	// live: the page refreshes while the job moves. A join holds no drive
+	// but moves.
+	"live":    func(s jobs.State) bool { return (s.Active() && s != jobs.NeedsYou) || s == jobs.Joining },
+	"name":    jobName,
+	"explain": explain,
+	"doing":   doing,
+	"tray":    trayLabel,
+	"minutes": format.Minutes,
 	// left words an estimate: "about 25 min", or "under a minute" (never
 	// "about under a minute").
 	"left": func(d time.Duration) string {
@@ -155,6 +159,13 @@ func doing(j *jobs.Job) string {
 		return fmt.Sprintf("Remuxing %d%%", int(j.Progress*100+0.5))
 	case jobs.Verifying:
 		return "Checking the rip"
+	case jobs.WaitingForSet:
+		if j.Part != nil {
+			return fmt.Sprintf("Part %d of %d: waiting for the other discs", j.Part.Number, j.Part.Of)
+		}
+		return "Waiting for the other discs"
+	case jobs.Joining:
+		return fmt.Sprintf("Joining the discs %d%%", int(j.Progress*100+0.5))
 	case jobs.Importing:
 		return "Importing to Radarr"
 	case jobs.Done:
@@ -195,9 +206,9 @@ func stateLabel(s jobs.State) string {
 }
 
 // copying reports whether s is a step that writes the movie, timed with a
-// progress bar: a rip, or a backup and its remux.
+// progress bar: a rip, a backup and its remux, or a set's join.
 func copying(s jobs.State) bool {
-	return s == jobs.Ripping || s == jobs.BackingUp || s == jobs.Remuxing
+	return s == jobs.Ripping || s == jobs.BackingUp || s == jobs.Remuxing || s == jobs.Joining
 }
 
 // remuxable reports whether j's disc can take the Backup + remux route: its

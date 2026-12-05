@@ -106,6 +106,20 @@ type Movie struct {
 	Path      string     `json:"path"`
 	MovieFile *MovieFile `json:"movieFile,omitempty"`
 	Images    []Image    `json:"images,omitempty"`
+	Runtime   int        `json:"runtime"` // minutes, from TMDb; 0 if unknown
+}
+
+// maxRuntime bounds a runtime Radarr reports: the longest released films run
+// about 14 hours, so anything longer is a bad value, not a film.
+const maxRuntime = 1000
+
+// Minutes is the movie's runtime in minutes, or 0 when Radarr doesn't know
+// it or reports a value no film has.
+func (m *Movie) Minutes() int {
+	if m.Runtime <= 0 || m.Runtime > maxRuntime {
+		return 0
+	}
+	return m.Runtime
 }
 
 // Image is one of a movie's pictures, as Radarr's lookup gives them.

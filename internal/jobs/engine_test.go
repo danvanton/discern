@@ -46,6 +46,8 @@ type fakeSteps struct {
 	fallbackErr error               // what Fallback returns
 	remuxNote   string              // what Remux returns as its note
 	backupSaw   string              // the folder Backup was given
+	joinErr     error               // if set, what Join returns
+	joinSaw     []string            // the part folders Join was given
 }
 
 func (f *fakeSteps) record(step string) error {
@@ -232,13 +234,13 @@ func TestJobWaitsForApprovalThenFinishes(t *testing.T) {
 	if st := e.state(t, j.ID); st != jobs.NeedsYou {
 		t.Fatalf("state = %s, want needs_you", st)
 	}
-	if err := e.engine.Approve(ctx, j.ID, []int{7}, nil, nil, jobs.Direct); err == nil {
+	if err := e.engine.Approve(ctx, j.ID, []int{7}, nil, nil, jobs.Direct, nil); err == nil {
 		t.Error("approved a title that isn't on the disc")
 	}
-	if err := e.engine.Approve(ctx, j.ID, nil, nil, nil, jobs.Direct); err == nil {
+	if err := e.engine.Approve(ctx, j.ID, nil, nil, nil, jobs.Direct, nil); err == nil {
 		t.Error("approved no titles")
 	}
-	if err := e.engine.Approve(ctx, j.ID, []int{1}, nil, nil, jobs.Direct); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, []int{1}, nil, nil, jobs.Direct, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.engine.Run(ctx, j.ID); err != nil {
@@ -319,7 +321,7 @@ func TestWithdrawRacingAnApproval(t *testing.T) {
 			ok, _ := e.engine.Withdraw(ctx, j.ID, "the disc was taken out")
 			withdrawn <- ok
 		}()
-		approveErr := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Direct)
+		approveErr := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Direct, nil)
 		if approveErr == nil {
 			if err := e.engine.Run(ctx, j.ID); err != nil {
 				t.Fatalf("round %d: the approved job couldn't run: %v", i, err)
@@ -356,7 +358,7 @@ func TestWithdrawLosesToAnEarlierApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	waiting, _ := e.store.Job(ctx, j.ID)
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Direct); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Direct, nil); err != nil {
 		t.Fatal(err)
 	}
 	stale := jobs.NewEngine(staleStore{Store: e.store, stale: waiting}, e.steps, e.stage, nil)
@@ -846,7 +848,7 @@ func TestApprovingATrialRecordsAgreement(t *testing.T) {
 		if err := e.engine.Run(ctx, j.ID); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.engine.Approve(ctx, j.ID, c.titles, c.movie, nil, jobs.Direct); err != nil {
+		if err := e.engine.Approve(ctx, j.ID, c.titles, c.movie, nil, jobs.Direct, nil); err != nil {
 			t.Fatal(err)
 		}
 		got, _ := e.store.Job(ctx, j.ID)
@@ -866,7 +868,7 @@ func TestApprovingATrialRecordsAgreement(t *testing.T) {
 	e := newEnv(t, &fakeSteps{selMovie: movie})
 	j, _ := e.store.CreateJob(ctx, "/dev/sr0")
 	e.engine.Run(ctx, j.ID)
-	e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Direct)
+	e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Direct, nil)
 	if got, _ := e.store.Job(ctx, j.ID); got.Selection.Agreed != nil {
 		t.Error("agreement recorded outside a trial")
 	}
@@ -879,14 +881,28 @@ func TestApproveCanCorrectTheMovie(t *testing.T) {
 	e := newEnv(t, &fakeSteps{auto: false})
 	j, _ := e.store.CreateJob(ctx, "/dev/sr0")
 	e.engine.Run(ctx, j.ID)
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, &jobs.Movie{TMDbID: 0}, nil, jobs.Direct); err == nil {
+	if err := e.engine.Approve(ctx, j.ID, []int{0}, &jobs.Movie{TMDbID: 0}, nil, jobs.Direct, nil); err == nil {
 		t.Error("approved a movie without a TMDb id")
 	}
 	fixed := &jobs.Movie{TMDbID: 559, Title: "Spider-Man 3", Year: 2007}
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, fixed, nil, jobs.Direct); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, []int{0}, fixed, nil, jobs.Direct, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := e.store.Job(ctx, j.ID); got.Movie == nil || got.Movie.TMDbID != 559 {
 		t.Errorf("movie = %+v, want the corrected one", got.Movie)
 	}
+}
+
+func (f *fakeSteps) Join(_ context.Context, _ *jobs.Job, partDirs []string, out string, _ func(float64)) error {
+	f.mu.Lock()
+	f.joinSaw = partDirs
+	f.mu.Unlock()
+	if err := f.record("join"); err != nil {
+		return err
+	}
+	if f.joinErr != nil {
+		return f.joinErr
+	}
+	os.MkdirAll(out, 0o755)
+	return os.WriteFile(filepath.Join(out, "Joined_t00.mkv"), []byte("joined"), 0o644)
 }

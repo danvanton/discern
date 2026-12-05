@@ -272,7 +272,8 @@ form.panel button.primary { margin-top: 1rem; }
 .settings fieldset.chosen-only { border: 0; margin: 0; padding: 0; min-width: 0; }
 fieldset[data-enabled-by]:disabled,
 .settings:has(input[name="languages"][value="default"]:checked) .chosen-only,
-.review:has(#disc-langs:not(:checked)) .disc-only { opacity: 0.4; pointer-events: none; }
+.review:has(#disc-langs:not(:checked)) .disc-langs .disc-only,
+.review:has(#is-part:not(:checked)) .part-numbers { opacity: 0.4; pointer-events: none; }
 p.saved { border-left: 3px solid var(--good, var(--accent)); padding-left: 0.6rem; }
 
 /* The review page (decisions D32-D34) */
@@ -301,6 +302,12 @@ p.saved { border-left: 3px solid var(--good, var(--accent)); padding-left: 0.6re
 details.group { margin: 0.75rem 0; }
 details.group > summary { cursor: pointer; font-weight: 600; padding: 0.4rem 0; }
 .disc-only { border: 0; margin: 0; padding: 0; min-width: 0; }
+
+/* A movie split across discs (decisions D75, D76) */
+.part-numbers { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; }
+.part-numbers input { width: 4.5rem; }
+.set { margin: 0.5rem 0 0.75rem; }
+.set-parts { margin: 0.25rem 0; padding-left: 1.25rem; }
 
 .movie .pick { display: flex; gap: 0.9rem; align-items: flex-start; }
 details.search { margin-top: 0.5rem; }

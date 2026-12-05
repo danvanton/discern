@@ -28,6 +28,9 @@ type Job struct {
 	// Direct or Backup once the user chose one, or Backup once a rip
 	// stalled or the history says Direct stalled on this disc before.
 	Strategy Strategy
+	// Part is the job's place in a multi-disc movie's set (decision D76);
+	// nil for a disc that is the whole movie. It is set on approval.
+	Part *Part
 
 	// Why the job is waiting in NeedsYou, or why it failed, in one sentence
 	// for the UI.
@@ -52,6 +55,10 @@ type Movie struct {
 	TMDbID int    `json:"tmdb_id"`
 	Title  string `json:"title"`
 	Year   int    `json:"year"`
+	// Runtime is the film's length in minutes as Radarr's lookup gives it
+	// (TMDb's), or 0 when unknown. A main title well under it suggests the
+	// disc holds one part of the film (decision D75).
+	Runtime int `json:"runtime,omitempty"`
 }
 
 // Name is the movie's title with its year, "Alien (1979)", or the title
@@ -172,4 +179,28 @@ const (
 type TitleLabel struct {
 	Type string `json:"type,omitempty"` // "MainMovie", "Extra", "Trailer"...
 	Name string `json:"name,omitempty"` // e.g. "Alien Director's Cut"
+}
+
+// Part is one disc of a movie split across discs (decisions D74-D81): part
+// Number of Of, in set Set.
+type Part struct {
+	Set    int64
+	Number int
+	Of     int
+}
+
+// MaxParts bounds a set's size: the largest real split known is two or
+// three discs, and the number comes from the user.
+const MaxParts = 9
+
+// Validate checks a part as the user gave it: at least two parts, at most
+// MaxParts, and a number among them.
+func (p Part) Validate() error {
+	if p.Of < 2 || p.Of > MaxParts {
+		return fmt.Errorf("a set has 2 to %d parts, not %d", MaxParts, p.Of)
+	}
+	if p.Number < 1 || p.Number > p.Of {
+		return fmt.Errorf("part %d isn't one of 1 to %d", p.Number, p.Of)
+	}
+	return nil
 }

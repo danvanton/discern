@@ -12,6 +12,7 @@ import (
 	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/lang"
 	"github.com/danvanton/discern/internal/makemkv"
+	"github.com/danvanton/discern/internal/selector"
 	"github.com/danvanton/discern/internal/settings"
 )
 
@@ -35,6 +36,28 @@ type review struct {
 	DiscDBSays *jobs.Movie
 	// DiscDBAgrees is true when TheDiscDB names the job's movie.
 	DiscDBAgrees bool
+	// Part is the "Part _ of _" control (decision D75).
+	Part partForm
+}
+
+// partForm is the review page's "Part _ of _" (decision D75): the job's part,
+// or what the disc suggests, for the user to confirm, change or clear.
+type partForm struct {
+	On         bool // ticked: the disc is one part of the movie
+	Number, Of int  // Number 0: unknown, the user fills it in
+	Why        string
+}
+
+// partFormFor fills the control from j's part, or from the disc's clues
+// (selector.SuggestPart) for movie m: the one picked on the page, or j's.
+func partFormFor(j *jobs.Job, m *jobs.Movie) partForm {
+	if j.Part != nil {
+		return partForm{On: true, Number: j.Part.Number, Of: j.Part.Of}
+	}
+	if g, ok := selector.SuggestPart(j.Disc, j.Titles, m); ok {
+		return partForm{On: true, Number: g.Number, Of: g.Of, Why: g.Why}
+	}
+	return partForm{Of: 2}
 }
 
 // titleRow is one title in the review page's list.
@@ -336,6 +359,13 @@ func (s *server) reviewFor(ctx context.Context, j *jobs.Job, pick int, q string)
 			rv.Pick, rv.Movie = &pickView{Movie: *m, Poster: has}, m.TMDbID
 		}
 	}
+	// The part suggestion judges the movie the page will approve: one picked
+	// here (its title and runtime), or the job's.
+	movie := j.Movie
+	if rv.Pick != nil {
+		movie = &rv.Pick.Movie
+	}
+	rv.Part = partFormFor(j, movie)
 	if q = strings.TrimSpace(q); q != "" {
 		rv.Search = &search{Query: q}
 		found, err := s.b.SearchMovies(ctx, q)

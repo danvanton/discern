@@ -51,7 +51,7 @@ type Backend interface {
 	DriveList() []string
 	Pending(drive string) bool
 	DiscInserted(ctx context.Context, drive string) (*jobs.Job, error)
-	Approve(ctx context.Context, id int64, titles []int, movie *jobs.Movie, langs *settings.Languages, s jobs.Strategy) error
+	Approve(ctx context.Context, id int64, titles []int, movie *jobs.Movie, langs *settings.Languages, s jobs.Strategy, part *jobs.Part) error
 	// RetryWithBackup rips a job that failed ripping again with Backup +
 	// remux (D69).
 	RetryWithBackup(ctx context.Context, id int64) error
@@ -72,6 +72,8 @@ type Backend interface {
 	DiscIndex() *discdb.Index
 	// TrialTally is how auto-import's trial has gone (D62).
 	TrialTally(ctx context.Context) (jobs.TrialTally, error)
+	// SetJobs lists a multi-disc set's discs (D76).
+	SetJobs(ctx context.Context, set int64) ([]*jobs.Job, error)
 }
 
 // Options configures the server.
@@ -374,6 +376,14 @@ type jobData struct {
 	Events  []jobs.Event
 	Review  review // the review page's parts, while the job needs the user
 	Error   string
+	// Set lists the discs of the job's set, part 1 first, when it is a
+	// part of a split movie (D76); Job is nil for a part not ripped yet.
+	Set []setRow
+}
+
+type setRow struct {
+	Number int
+	Job    *jobs.Job
 }
 
 // jobView builds what the job page and its live fragment show.
@@ -387,7 +397,23 @@ func (s *server) jobView(ctx context.Context, j *jobs.Job) (jobData, error) {
 	if err != nil {
 		return jobData{}, err
 	}
-	return jobData{Version: s.opt.Version, Job: j, Card: c, Steps: stepsFor(j, events, now), Events: events}, nil
+	d := jobData{Version: s.opt.Version, Job: j, Card: c, Steps: stepsFor(j, events, now), Events: events}
+	if j.Part != nil {
+		parts, err := s.b.SetJobs(ctx, j.Part.Set)
+		if err != nil {
+			return jobData{}, err
+		}
+		for n := 1; n <= j.Part.Of; n++ {
+			row := setRow{Number: n}
+			for _, p := range parts {
+				if p.Part != nil && p.Part.Number == n {
+					row.Job = p
+				}
+			}
+			d.Set = append(d.Set, row)
+		}
+	}
+	return d, nil
 }
 
 func (s *server) loadJob(w http.ResponseWriter, r *http.Request) (*jobs.Job, bool) {
@@ -442,6 +468,9 @@ func (s *server) showJob(w http.ResponseWriter, r *http.Request, status int, msg
 		id, _ := strconv.Atoi(strings.TrimSpace(pick))
 		var problem string
 		d.Review, problem = s.reviewFor(r.Context(), shown, id, q)
+		if r.Method == http.MethodPost {
+			d.Review.Part = postedPartForm(r.PostForm)
+		}
 		if d.Error == "" {
 			d.Error = problem
 		}
@@ -578,7 +607,12 @@ func (s *server) approve(w http.ResponseWriter, r *http.Request) {
 	case "direct":
 		strategy = jobs.Direct // "Rip directly", after backup + remux couldn't start
 	}
-	if err := s.b.Approve(r.Context(), j.ID, titles, movie, discLanguages(r.PostForm), strategy); err != nil {
+	part, err := postedPart(r.PostForm)
+	if err != nil {
+		s.showJob(w, r, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if err := s.b.Approve(r.Context(), j.ID, titles, movie, discLanguages(r.PostForm), strategy, part); err != nil {
 		msg := err.Error()
 		if errors.Is(err, jobs.ErrNoMovie) {
 			// Worded here, where the form is: the engine doesn't know the page.
@@ -591,6 +625,32 @@ func (s *server) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, fmt.Sprintf("/jobs/%d", j.ID), http.StatusSeeOther)
+}
+
+// postedPart reads the review page's "Part _ of _" (decision D75): the part
+// when "This disc is one part" is ticked, else a zero Part, which says the
+// disc is the whole movie. The engine checks the numbers.
+func postedPart(f url.Values) (*jobs.Part, error) {
+	if f.Get("is_part") != "on" {
+		return &jobs.Part{}, nil
+	}
+	n, err1 := strconv.Atoi(strings.TrimSpace(f.Get("part")))
+	of, err2 := strconv.Atoi(strings.TrimSpace(f.Get("parts")))
+	if err1 != nil || err2 != nil {
+		return nil, errors.New("give this disc's part number and how many parts the movie has")
+	}
+	return &jobs.Part{Number: n, Of: of}, nil
+}
+
+// postedPartForm shows a refused approval's "Part _ of _" as the user left
+// it.
+func postedPartForm(f url.Values) partForm {
+	n, _ := strconv.Atoi(strings.TrimSpace(f.Get("part")))
+	of, _ := strconv.Atoi(strings.TrimSpace(f.Get("parts")))
+	if of == 0 {
+		of = 2
+	}
+	return partForm{On: f.Get("is_part") == "on", Number: n, Of: of}
 }
 
 func (s *server) action(do func(context.Context, int64) error) http.HandlerFunc {

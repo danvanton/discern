@@ -17,7 +17,8 @@ import (
 //   - the movie found from the disc's own name (in.Movie, from Identify)
 //     is the one TheDiscDB names;
 //   - an edition the disc's name or label gives ("Director's Cut") is in
-//     TheDiscDB's name for that title.
+//     TheDiscDB's name for that title;
+//   - the disc doesn't look like one part of a split movie (SuggestPart).
 //
 // Whether Radarr already has the movie (decision D61) is the caller's to
 // check: it needs Radarr. Like Decide, Unsure is a pure function.
@@ -35,6 +36,11 @@ func Unsure(in Input, sel jobs.Selection) string {
 		return "TheDiscDB doesn't name one title as the movie"
 	case in.Movie == nil:
 		return fmt.Sprintf("the disc's name found no movie to check TheDiscDB's (%s) against", sel.Movie.Name())
+	}
+	// A disc that looks like one part of a split movie waits for the user
+	// to say so (decision D75): a part imported alone is half a film.
+	if g, ok := SuggestPart(in.Disc, sel.Titles, in.Movie); ok {
+		return "the disc looks like one part of a movie split across discs: " + g.Why
 	}
 	if in.Disc != nil {
 		name := sel.Labels[sel.Titles[0]].Name

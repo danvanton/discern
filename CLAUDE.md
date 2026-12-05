@@ -2,7 +2,7 @@
 
 Discern watches optical drives, works out which titles on a disc are the movie, rips them with MakeMKV (`makemkvcon`, run as a subprocess) and imports them into Radarr. It is written in Go 1.27 and is a single binary with a web UI.
 
-The design, every decision (D1–D73) and the reason for each are in `docs/DESIGN.md`. Read the relevant section before changing a part. When a change alters behaviour the design describes, update the design doc in the same change. New decisions get the next D-number in the decision log (section 17), marked Proposed until the owner accepts them.
+The design, every decision (D1–D81) and the reason for each are in `docs/DESIGN.md`. Read the relevant section before changing a part. When a change alters behaviour the design describes, update the design doc in the same change. New decisions get the next D-number in the decision log (section 17), marked Proposed until the owner accepts them.
 
 ## Layout
 
@@ -17,7 +17,7 @@ The design, every decision (D1–D73) and the reason for each are in `docs/DESIG
 | `internal/makemkv/install` | the first-start installer for `makemkvcon`, the key writer, and the MakeMKV pin (`pin.env`, the signed checksum file, the signing key) |
 | `internal/jobs` | job states (a transition table), the engine, and the `Store` and `Steps` interfaces it needs |
 | `internal/store` | SQLite (pure-Go driver), migrations in `migrations/*.sql` |
-| `internal/steps` | the real `jobs.Steps`: scan, check disc, select (calls `selector`), rip, backup and remux (D64-D70), verify, import |
+| `internal/steps` | the real `jobs.Steps`: scan, check disc, select (calls `selector`), rip, backup and remux (D64-D70), verify, join a multi-disc set (D74-D81), import |
 | `internal/radarr` | Radarr v3 API client; `radarrtest` is an in-memory fake Radarr |
 | `internal/importer` | Radarr import flow and the staging `PathMap` |
 | `internal/discdb` | TheDiscDB's movie discs as a compact index, signed (D59); matching a scan to a known disc by shape (D39, D46) |
