@@ -19,9 +19,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/danvanton/discern/internal/drive"
 	"github.com/danvanton/discern/internal/importer"
 	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/makemkv"
@@ -125,6 +127,7 @@ func newWorld(t *testing.T, ripDelay int, db string) *world {
 	a.MakeMKVSettings = filepath.Join(dir, "settings.conf")
 	jobSteps.BeforeRip = a.ApplyLanguages
 	a.ConnectSelect(jobSteps)
+	jobSteps.DiscRead = a.DiscRead
 	return &world{app: a, runner: runner, steps: jobSteps, store: st, radarr: fr, staging: staging, db: db, cancel: cancel}
 }
 
@@ -284,6 +287,93 @@ func TestADiscInsertedWhileBusyStartsLater(t *testing.T) {
 	active, _ := w.store.ActiveJobs(ctx)
 	if len(active) != 1 || active[0].ID == first.ID {
 		t.Fatalf("active jobs = %v, want one new job", active)
+	}
+	w.waitFor(t, active[0].ID, jobs.NeedsYou)
+}
+
+// watchedTray stands in for the drive watcher's tracker: the drive reads as
+// ready, and the test moves its tray generation.
+type watchedTray struct{ gen atomic.Uint64 }
+
+func (w *watchedTray) Generation(string) (uint64, bool) { return w.gen.Load(), true }
+func (w *watchedTray) State(string) drive.State         { return drive.DiscOK }
+
+// A disc the drive reports while its job is about to scan is the disc that
+// scan reads, so it isn't started again once the drive frees up (decision
+// D82). On the homelab the drive reported a second insertion during a scan,
+// and the same disc was scanned again two hours later.
+func TestADiscInsertedBeforeTheScanIsNotScannedAgain(t *testing.T) {
+	w := newWorld(t, 0, "")
+	tray := &watchedTray{}
+	w.steps.Tray, w.app.TrayGeneration = tray, tray.Generation
+	ctx := context.Background()
+	ready := make(chan struct{})
+	w.steps.WaitReady = func(ctx context.Context, _ string) error {
+		select {
+		case <-ready:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	tray.gen.Store(1)
+	first, _ := w.app.DiscInserted(ctx, "/dev/sr0")
+	w.waitFor(t, first.ID, jobs.Scanning)
+
+	tray.gen.Store(2)
+	w.app.OnDisc(ctx, "/dev/sr0") // the drive reports the disc again
+	if !w.app.Pending("/dev/sr0") {
+		t.Fatal("the insertion during the scan wasn't remembered")
+	}
+	close(ready) // the scan reads the disc now in the drive
+	w.waitFor(t, first.ID, jobs.NeedsYou)
+	if w.app.Pending("/dev/sr0") {
+		t.Fatal("the disc the scan read is still waiting to be started again")
+	}
+
+	if err := w.app.Cancel(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if active, _ := w.store.ActiveJobs(ctx); len(active) != 0 {
+		t.Errorf("active jobs = %v after the cancel, want none: the same disc was started again", active)
+	}
+}
+
+// The watcher can report a disc after the scan has begun reading it: such
+// a report isn't queued. A disc that goes in after the read still is
+// (decision D82).
+func TestALateReportOfTheReadDiscIsNotQueued(t *testing.T) {
+	w := newWorld(t, 200, "") // a slow rip
+	tray := &watchedTray{}
+	w.steps.Tray, w.app.TrayGeneration = tray, tray.Generation
+	ctx := context.Background()
+	tray.gen.Store(4)
+	first, _ := w.app.DiscInserted(ctx, "/dev/sr0")
+	waiting := w.waitFor(t, first.ID, jobs.NeedsYou)
+	if err := w.app.Approve(ctx, first.ID, waiting.Titles, nil, nil, jobs.Direct, nil); err != nil {
+		t.Fatal(err)
+	}
+	w.waitFor(t, first.ID, jobs.Ripping)
+
+	w.app.OnDisc(ctx, "/dev/sr0") // late: the scan read at generation 4
+	if w.app.Pending("/dev/sr0") {
+		t.Fatal("a late report of the disc the scan read was queued")
+	}
+	tray.gen.Store(6) // the tray opened and closed: another disc
+	w.app.OnDisc(ctx, "/dev/sr0")
+	if !w.app.Pending("/dev/sr0") {
+		t.Fatal("a disc that went in after the scan wasn't queued")
+	}
+	w.app.DiscRead("/dev/sr0", 5) // a read that began before it went in
+	if !w.app.Pending("/dev/sr0") {
+		t.Fatal("a read that began before the disc went in made it forgotten")
+	}
+	if err := w.app.Cancel(ctx, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	active, _ := w.store.ActiveJobs(ctx)
+	if len(active) != 1 || active[0].ID == first.ID {
+		t.Fatalf("active jobs = %v, want one new job for the new disc", active)
 	}
 	w.waitFor(t, active[0].ID, jobs.NeedsYou)
 }

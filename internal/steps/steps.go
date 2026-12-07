@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/danvanton/discern/internal/discdb"
+	"github.com/danvanton/discern/internal/drive"
 	"github.com/danvanton/discern/internal/importer"
 	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/lang"
@@ -29,6 +30,7 @@ type Steps struct {
 	// a job's scan (drive.Tracker does).
 	Tray interface {
 		Generation(drive string) (uint64, bool)
+		State(drive string) drive.State
 	}
 
 	// An incomplete scan (makemkv.IncompleteScanError) is tried again after
@@ -41,6 +43,13 @@ type Steps struct {
 	// drive has a readable disc (drive.WaitReady), so a disc still spinning
 	// up isn't scanned. Its error ends the scan.
 	WaitReady func(ctx context.Context, drive string) error
+
+	// DiscRead, if set, is told when a scan, or a rescan that found the
+	// job's disc, has read the disc in drive, with the tray generation its
+	// read began at: an insertion the watcher reported at or before that
+	// generation was this disc, and the app needn't start it again
+	// (App.DiscRead, decision D82). It needs Tray.
+	DiscRead func(drive string, gen uint64)
 
 	// BeforeRip, if set, runs before a job's titles are ripped: the app uses
 	// it to apply the language settings to MakeMKV. Its error stops the rip.
@@ -98,37 +107,79 @@ func New(runner *makemkv.Runner, radarr *importer.Radarr) *Steps {
 	return s
 }
 
-// scanDisc scans the drive, retrying an incomplete scan.
-func (s *Steps) scanDisc(ctx context.Context, drive string) (*makemkv.Disc, error) {
+// scanDisc scans the drive, retrying an incomplete scan. It also returns
+// the tray generation the successful attempt's read began at, and whether
+// that is known (readGeneration).
+func (s *Steps) scanDisc(ctx context.Context, drive string) (*makemkv.Disc, uint64, bool, error) {
 	for attempt := 1; ; attempt++ {
 		if s.WaitReady != nil {
 			if err := s.WaitReady(ctx, drive); err != nil {
-				return nil, err
+				return nil, 0, false, err
 			}
 		}
+		gen, known := s.readGeneration(ctx, drive)
 		d, err := s.info(ctx, drive)
 		var inc *makemkv.IncompleteScanError
 		if !errors.As(err, &inc) {
-			return d, err
+			return d, gen, known, err
 		}
 		if attempt >= s.ScanAttempts {
-			return nil, fmt.Errorf("after %d scans: %w", attempt, err)
+			return nil, 0, false, fmt.Errorf("after %d scans: %w", attempt, err)
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, 0, false, ctx.Err()
 		case <-time.After(s.ScanRetryDelay):
 		}
 	}
 }
 
+// trayCatchUp is how long a scan attempt waits for the drive watcher to see
+// the drive ready. WaitReady asks the drive itself and the watcher polls
+// every few seconds, so the watcher can be behind.
+var trayCatchUp = 5 * time.Second
+
+// readGeneration returns the drive's tray generation as a read begins, once
+// the watcher has seen the drive ready: an insertion the watcher reports is
+// counted before then, so a generation at or below this one is a disc this
+// read sees (decision D82). It is unknown without a Tray, or if the watcher
+// doesn't see the drive ready in time.
+func (s *Steps) readGeneration(ctx context.Context, drv string) (uint64, bool) {
+	if s.Tray == nil {
+		return 0, false
+	}
+	if _, known := s.Tray.Generation(drv); !known {
+		return 0, false // not watched: no drive control here, or not read yet
+	}
+	deadline := time.Now().Add(trayCatchUp)
+	for s.Tray.State(drv) != drive.DiscOK {
+		if !time.Now().Before(deadline) {
+			return 0, false
+		}
+		select {
+		case <-ctx.Done():
+			return 0, false
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return s.Tray.Generation(drv)
+}
+
+// read records that j's disc was read at the tray generation gen, for
+// CheckDisc and the app (DiscRead).
+func (s *Steps) read(j *jobs.Job, gen uint64) {
+	s.mu.Lock()
+	s.scanned[j.ID] = gen
+	s.mu.Unlock()
+	if s.DiscRead != nil {
+		s.DiscRead(j.Drive, gen)
+	}
+}
+
 func (s *Steps) Scan(ctx context.Context, j *jobs.Job) (*makemkv.Disc, error) {
-	gen, known := s.trayGeneration(j.Drive)
-	d, err := s.scanDisc(ctx, j.Drive)
+	d, gen, known, err := s.scanDisc(ctx, j.Drive)
 	if err == nil && known {
-		s.mu.Lock()
-		s.scanned[j.ID] = gen
-		s.mu.Unlock()
+		s.read(j, gen)
 	}
 	return d, err
 }
@@ -149,7 +200,7 @@ func (s *Steps) CheckDisc(ctx context.Context, j *jobs.Job) error {
 	if known && scanned && at == gen {
 		return nil
 	}
-	now, err := s.scanDisc(ctx, j.Drive)
+	now, rgen, rknown, err := s.scanDisc(ctx, j.Drive)
 	if err != nil {
 		return err
 	}
@@ -163,10 +214,8 @@ func (s *Steps) CheckDisc(ctx context.Context, j *jobs.Job) error {
 	if len(now.Drives) > 0 {
 		j.Disc.Drives = now.Drives
 	}
-	if known {
-		s.mu.Lock()
-		s.scanned[j.ID] = gen
-		s.mu.Unlock()
+	if rknown {
+		s.read(j, rgen)
 	}
 	return nil
 }

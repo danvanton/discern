@@ -202,6 +202,7 @@ func run(log *slog.Logger) error {
 	}
 	jobSteps.BeforeRip = a.ApplyLanguages
 	jobSteps.Trimmed = a.LanguagesChosen
+	jobSteps.DiscRead = a.DiscRead
 	// The select step: TheDiscDB's index (a.Catalog, set below) and the
 	// auto-import mode.
 	a.ConnectSelect(jobSteps)
@@ -226,6 +227,7 @@ func run(log *slog.Logger) error {
 	// config folder, the trays' states, and each rip's speeds.
 	a.Posters = poster.New(filepath.Join(cfg.DataDir, "posters"), a.PosterURL, log)
 	a.Trays = tracker
+	a.TrayGeneration = tracker.Generation
 	runner.OnLive = a.SetLive
 	// A stalled rip's evidence, offered from the failure page (decision D37).
 	jobSteps.Diagnostics = filepath.Join(cfg.DataDir, "diagnostics")

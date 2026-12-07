@@ -51,6 +51,10 @@ type App struct {
 	Posters *poster.Cache
 	// Trays, if set, says what each drive's tray is doing.
 	Trays *drive.Tracker
+	// TrayGeneration, if set, counts each drive's tray changes
+	// (drive.Tracker.Generation), to tell a disc a scan has read from one
+	// that went in after it (decision D82).
+	TrayGeneration func(drive string) (uint64, bool)
 	// DiagnosticsDir is where stalled rips' evidence is saved (decision D37).
 	DiagnosticsDir string
 	// Catalog, if set, is TheDiscDB's disc data (decision D38).
@@ -62,6 +66,9 @@ type App struct {
 	mu      sync.Mutex
 	pending map[string]bool      // drives with a new disc waiting for the drive to free up
 	live    map[string]liveEntry // how each drive's rip is going (decision D30)
+	// The tray generation at which a waiting disc went in, and at which each
+	// drive's disc was last read by a scan, when known (decision D82).
+	pendingAt, readAt map[string]uint64
 }
 
 // liveEntry is a rip's latest report, and when it came.
@@ -77,7 +84,8 @@ const liveFresh = 2 * time.Minute
 // New returns an App whose job runs stop when base is cancelled.
 func New(base context.Context, st *store.Store, engine *jobs.Engine, rc *radarr.Client, log *slog.Logger) *App {
 	return &App{store: st, engine: engine, radarr: rc, log: log, base: base,
-		pending: map[string]bool{}, live: map[string]liveEntry{}}
+		pending: map[string]bool{}, pendingAt: map[string]uint64{}, readAt: map[string]uint64{},
+		live: map[string]liveEntry{}}
 }
 
 // start runs a job in the background. A job already running is left alone.
@@ -166,6 +174,7 @@ func (a *App) startPending(drive string) bool {
 	a.mu.Lock()
 	waiting := a.pending[drive]
 	delete(a.pending, drive)
+	delete(a.pendingAt, drive)
 	a.mu.Unlock()
 	if !waiting {
 		return false
@@ -175,6 +184,40 @@ func (a *App) startPending(drive string) bool {
 		a.log.Warn("not starting a job", "drive", drive, "err", err)
 	}
 	return true
+}
+
+// DiscRead is the scan step's report that the disc in drive was read by a
+// scan, or by a rescan that found the job's disc, starting at the tray
+// generation gen (Steps.DiscRead). A disc that went in at or before gen is
+// the disc that was read: it is forgotten, as starting it once the drive
+// frees up would only scan the same disc twice (decision D82). One that went
+// in later, during the rip say, is still waiting. A scan that fails reports
+// nothing, so its waiting disc still gets a job of its own.
+func (a *App) DiscRead(drive string, gen uint64) {
+	a.mu.Lock()
+	a.readAt[drive] = gen
+	at, known := a.pendingAt[drive]
+	covered := a.pending[drive] && known && at <= gen
+	if covered {
+		delete(a.pending, drive)
+		delete(a.pendingAt, drive)
+	}
+	a.mu.Unlock()
+	if covered {
+		a.log.Info("the disc that went in while the drive was busy is the one the job read", "drive", drive)
+	}
+}
+
+// alreadyRead reports whether the disc the watcher just reported in drive
+// was read already: a scan read the drive at or after the tray generation
+// it went in at (decision D82). The caller holds a.mu.
+func (a *App) alreadyRead(drive string) (gen uint64, known, read bool) {
+	if a.TrayGeneration == nil {
+		return 0, false, false
+	}
+	gen, known = a.TrayGeneration(drive)
+	at, scanned := a.readAt[drive]
+	return gen, known, known && scanned && gen <= at
 }
 
 // Pending reports whether a new disc is waiting for drive to free up.
@@ -214,8 +257,18 @@ func (a *App) OnDisc(ctx context.Context, drive string) {
 	}
 	if errors.Is(err, jobs.ErrDriveBusy) {
 		a.mu.Lock()
-		a.pending[drive] = true
+		gen, known, read := a.alreadyRead(drive)
+		if !read {
+			a.pending[drive] = true
+			if known {
+				a.pendingAt[drive] = gen
+			}
+		}
 		a.mu.Unlock()
+		if read {
+			a.log.Info("the drive reported the disc its job has read already", "drive", drive)
+			return
+		}
 		a.log.Info("a new disc went in while the drive is busy; it starts when the current job ends", "drive", drive)
 		return
 	}
@@ -235,6 +288,7 @@ func (a *App) OnDisc(ctx context.Context, drive string) {
 func (a *App) OnDiscRemoved(ctx context.Context, drive string) {
 	a.mu.Lock()
 	delete(a.pending, drive)
+	delete(a.pendingAt, drive)
 	a.mu.Unlock()
 	a.withdrawWaiting(ctx, drive, "the disc was taken out")
 }

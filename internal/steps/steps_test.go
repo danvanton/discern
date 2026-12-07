@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/danvanton/discern/internal/settings"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/danvanton/discern/internal/discdb"
+	"github.com/danvanton/discern/internal/drive"
 	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/makemkv"
 	"github.com/danvanton/discern/internal/makemkv/fake"
@@ -295,10 +297,25 @@ func abs(t *testing.T, p string) string {
 	return a
 }
 
-// fakeTray reports a tray generation the test controls.
-type fakeTray struct{ gen uint64 }
+// fakeTray reports a tray generation the test controls. Its drive reads as
+// ready, after notReady reads that aren't; the watcher counts that change.
+type fakeTray struct {
+	gen      uint64
+	notReady int
+}
 
 func (f *fakeTray) Generation(string) (uint64, bool) { return f.gen, true }
+
+func (f *fakeTray) State(string) drive.State {
+	if f.notReady > 0 {
+		f.notReady--
+		if f.notReady == 0 {
+			f.gen++
+		}
+		return drive.NotReady
+	}
+	return drive.DiscOK
+}
 
 // With an unchanged tray, CheckDisc trusts the scan and reads nothing; after
 // a tray change it rescans.
@@ -414,6 +431,77 @@ func TestScanWaitsForTheDriveBeforeEveryAttempt(t *testing.T) {
 	s.info, calls = scans(nil)
 	if _, err := s.Scan(context.Background(), &jobs.Job{Drive: "/dev/sr0"}); err == nil || *calls != 0 {
 		t.Fatalf("err = %v after %d scans; want the drive's error and no scan", err, *calls)
+	}
+}
+
+// A scan reports the tray generation its successful attempt's read began
+// at, and a rescan that finds the job's disc does too, so the app can tell
+// the disc read from one that went in later (decision D82). A failed scan
+// or a rescan that finds another disc reports nothing.
+func TestAReadReportsItsTrayGeneration(t *testing.T) {
+	s := New(nil, nil)
+	s.ScanRetryDelay = time.Millisecond
+	tray := &fakeTray{gen: 3}
+	s.Tray = tray
+	s.WaitReady = func(context.Context, string) error { tray.gen++; return nil } // a tray change before each attempt
+	// and one during each read, which the read's generation mustn't count
+	during := func(info func(context.Context, string) (*makemkv.Disc, error), _ *int) func(context.Context, string) (*makemkv.Disc, error) {
+		return func(ctx context.Context, d string) (*makemkv.Disc, error) { tray.gen++; return info(ctx, d) }
+	}
+	var reads []string
+	s.DiscRead = func(drive string, gen uint64) { reads = append(reads, fmt.Sprint(drive, " ", gen)) }
+
+	s.info = during(scans(notReady, nil))
+	j := &jobs.Job{ID: 1, Drive: "/dev/sr0", Disc: &makemkv.Disc{Volume: "DISC"}}
+	if _, err := s.Scan(context.Background(), j); err != nil {
+		t.Fatal(err)
+	}
+	s.info = during(scans(errors.New("makemkvcon exited with status 1")))
+	s.Scan(context.Background(), &jobs.Job{ID: 2, Drive: "/dev/sr0"})
+	if got := strings.Join(reads, ","); got != "/dev/sr0 6" {
+		t.Fatalf("reads = %q; want only the scan's second attempt, as its read began (/dev/sr0 6)", got)
+	}
+
+	reads = nil
+	tray.gen++ // the tray changed since the scan, so CheckDisc rescans
+	s.info = during(scans(nil))
+	if err := s.CheckDisc(context.Background(), j); err != nil {
+		t.Fatal(err)
+	}
+	other := &jobs.Job{ID: 3, Drive: "/dev/sr0", Disc: &makemkv.Disc{Volume: "OTHER"}}
+	if err := s.CheckDisc(context.Background(), other); !errors.Is(err, jobs.ErrDiscChanged) {
+		t.Fatalf("CheckDisc of another disc = %v", err)
+	}
+	if got := strings.Join(reads, ","); got != "/dev/sr0 11" {
+		t.Errorf("reads = %q; want only the matching rescan (/dev/sr0 11)", got)
+	}
+}
+
+// A read's generation is taken once the watcher has seen the drive ready,
+// which WaitReady can see first; if the watcher never does, it is unknown.
+func TestAReadWaitsForTheWatcher(t *testing.T) {
+	defer func(d time.Duration) { trayCatchUp = d }(trayCatchUp)
+	trayCatchUp = 300 * time.Millisecond
+	s := New(nil, nil)
+	tray := &fakeTray{gen: 1, notReady: 2}
+	s.Tray = tray
+	var reads []uint64
+	s.DiscRead = func(_ string, gen uint64) { reads = append(reads, gen) }
+	s.info, _ = scans(nil)
+	if _, err := s.Scan(context.Background(), &jobs.Job{ID: 1, Drive: "/dev/sr0"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(reads) != 1 || reads[0] != 2 {
+		t.Fatalf("reads = %v; want the generation once the watcher saw the drive ready (2)", reads)
+	}
+
+	tray.notReady = 1000
+	reads = nil
+	if _, err := s.Scan(context.Background(), &jobs.Job{ID: 2, Drive: "/dev/sr0"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(reads) != 0 {
+		t.Errorf("reads = %v; want none when the watcher never saw the drive ready", reads)
 	}
 }
 
