@@ -172,7 +172,11 @@ func (t Title) Segments() ([]int, error) {
 // It fails closed: a malformed record, a value it cannot read, or a scan with
 // fewer titles than MakeMKV announced is an error, because a scan Discern
 // cannot read completely must not be used to decide what to rip.
-func ParseInfo(r io.Reader) (*Disc, error) {
+func ParseInfo(r io.Reader) (*Disc, error) { return parseInfo(r, nil) }
+
+// parseInfo is ParseInfo, also handing each record to onRecord, if set, as
+// it is read: the scan's progress, for one.
+func parseInfo(r io.Reader, onRecord func(Record)) (*Disc, error) {
 	b := newBuilder()
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024) // some MSG lines are long
@@ -184,8 +188,14 @@ func ParseInfo(r io.Reader) (*Disc, error) {
 			continue
 		}
 		rec, err := ParseLine(line)
+		if err != nil && strings.HasPrefix(line, "PRG") {
+			continue // progress says nothing about the disc: not worth failing for
+		}
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", lineNo, err)
+		}
+		if onRecord != nil {
+			onRecord(rec)
 		}
 		b.add(rec)
 	}

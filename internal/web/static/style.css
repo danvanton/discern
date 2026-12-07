@@ -166,6 +166,16 @@ a.card:hover { border-color: var(--accent); }
 .steps li.done::before { content: "✓"; color: var(--ok); }
 .steps li.now { font-weight: 600; }
 .steps li.now::before { content: "●"; color: var(--busy); }
+/* A step that is running pulses, so a long scan or rip doesn't look frozen
+   between refreshes (decision D85); not for people who ask for less motion. */
+.card.working .doing::before { content: "●"; color: var(--busy); margin-right: 0.4rem; }
+.steps.working li.now::before,
+.card.working .doing::before { animation: pulse 2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) {
+  .steps.working li.now::before,
+  .card.working .doing::before { animation: none; }
+}
 .steps li.next { color: var(--muted); }
 .steps li.next::before { content: "○"; }
 .steps li.failed { color: var(--bad); font-weight: 600; }

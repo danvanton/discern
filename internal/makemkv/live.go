@@ -18,6 +18,15 @@ type Live struct {
 	Started time.Time
 }
 
+// ScanProgress is how a scan is going, from MakeMKV's own progress lines
+// (decision D85): the step it names (PRGC, "Scanning contents") and the
+// share of the whole scan done (PRGV's total against its max, 0 to 1).
+// Nothing stores it.
+type ScanProgress struct {
+	Step string
+	Done float64
+}
+
 // liveWindow is how far back the speeds are averaged. A minute smooths out
 // the short pauses a drive takes, while still showing a real slowdown.
 const liveWindow = time.Minute

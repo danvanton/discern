@@ -22,7 +22,8 @@ func Bytes(n int64) string {
 }
 
 // Minutes formats a duration for people reading a progress page: "under a
-// minute", "18 min", "1 h 05 min". Seconds would only make it flicker.
+// minute", "18 min", "1 h 05 min". An estimate such as time left is shown
+// this way: in seconds it would only flicker.
 func Minutes(d time.Duration) string {
 	m := int(d.Round(time.Minute).Minutes())
 	switch {
@@ -32,6 +33,17 @@ func Minutes(d time.Duration) string {
 		return fmt.Sprintf("%d min", m)
 	}
 	return fmt.Sprintf("%d h %02d min", m/60, m%60)
+}
+
+// Elapsed formats how long a step has run, to the second, so a page
+// refreshed every few seconds visibly moves (decision D85): "0:42", "4:37",
+// "1:02:03".
+func Elapsed(d time.Duration) string {
+	s := int(max(d, 0).Round(time.Second).Seconds())
+	if s < 3600 {
+		return fmt.Sprintf("%d:%02d", s/60, s%60)
+	}
+	return Clock(d)
 }
 
 // Rate formats a speed in bytes per second as MB/s, decimal, as drives are

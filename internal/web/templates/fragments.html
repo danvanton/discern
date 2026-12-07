@@ -10,14 +10,14 @@
 
 {{/* A job's card: the whole card is the link to its page (decision D22). */}}
 {{define "card"}}
-<a class="card {{kind .Job.State}}" href="/jobs/{{.Job.ID}}">
+<a class="card {{kind .Job.State}}{{if .Timing.Running}} working{{end}}" href="/jobs/{{.Job.ID}}">
   {{template "poster" .}}
   <div class="card-body">
     <p class="card-title">{{name .Job}}</p>
     <p class="muted small">{{.Line}}</p>
     <p class="doing">{{doing .Job}}</p>
-    {{if copying .Job.State}}{{template "progress" .Job.Progress}}{{end}}
-    {{if .Timing.Running}}<p class="muted small">{{minutes .Timing.Elapsed}} in{{if copying .Job.State}} · {{if .Timing.LeftKnown}}{{left .Timing.Left}} left{{else}}estimating time left{{end}}{{end}}</p>{{end}}
+    {{if copying .Job.State}}{{template "progress" .Job.Progress}}{{else if .Scan}}{{template "progress" .Scan.Done}}{{with .Scan.Step}}<p class="muted small">MakeMKV: {{.}}</p>{{end}}{{end}}
+    {{if .Timing.Running}}<p class="muted small">{{elapsed .Timing.Elapsed}} in{{if copying .Job.State}} · {{if .Timing.LeftKnown}}{{left .Timing.Left}} left{{else}}estimating time left{{end}}{{end}}</p>{{end}}
   </div>
 </a>
 {{end}}

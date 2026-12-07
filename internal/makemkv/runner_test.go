@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -89,6 +91,67 @@ func TestInfoReplaysScan(t *testing.T) {
 	}
 }
 
+// A scan reports MakeMKV's progress as it goes: the step it names and the
+// share of the whole scan done (decision D85). The disc is parsed as before.
+func TestInfoReportsScanProgress(t *testing.T) {
+	r := testRunner(t, fake.Scenario{Info: fake.Info{File: abs(t, "../../testdata/makemkv/info-sample-movie.txt"), ProgressMs: 60}})
+	var mu sync.Mutex
+	var got []ScanProgress
+	r.OnScan = func(device string, p ScanProgress) {
+		mu.Lock()
+		defer mu.Unlock()
+		if device != "/dev/sr0" {
+			t.Errorf("device = %q", device)
+		}
+		got = append(got, p)
+	}
+	d, err := r.Info(context.Background(), "/dev/sr0")
+	if err != nil || len(d.Titles) != 4 {
+		t.Fatalf("Info = %v, %v; want the sample disc", d, err)
+	}
+	mu.Lock() // Info returns after the last report
+	defer mu.Unlock()
+	if len(got) == 0 {
+		t.Fatal("no progress reported")
+	}
+	last := got[len(got)-1]
+	if last.Step != "Scanning contents" || last.Done != 1 {
+		t.Errorf("last report %+v; want the last step, all done", last)
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i].Done < got[i-1].Done {
+			t.Errorf("progress went back: %+v after %+v", got[i], got[i-1])
+		}
+	}
+	if got[0] != (ScanProgress{}) {
+		t.Errorf("first report %+v; want a zero one, so an earlier attempt's report is dropped", got[0])
+	}
+	if len(got) < 2 || got[1].Step != "Opening disc" {
+		t.Errorf("reports %+v; want the first step after the zero one", got)
+	}
+}
+
+// A scan that prints no progress still clears the drive's last report: a
+// retried scan mustn't show the failed attempt's bar.
+func TestInfoStartsWithZeroScanProgress(t *testing.T) {
+	r := testRunner(t, fake.Scenario{Info: fake.Info{File: abs(t, "../../testdata/makemkv/info-sample-movie.txt")}})
+	var mu sync.Mutex
+	var got []ScanProgress
+	r.OnScan = func(_ string, p ScanProgress) {
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, p)
+	}
+	if _, err := r.Info(context.Background(), "/dev/sr0"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0] != (ScanProgress{}) {
+		t.Errorf("reports %+v; want one zero report", got)
+	}
+}
+
 func TestInfoExitErrorCarriesMakeMKVMessage(t *testing.T) {
 	scan := filepath.Join(t.TempDir(), "failed.txt")
 	os.WriteFile(scan, []byte(`MSG:5010,0,0,"Failed to open disc","Failed to open disc"`+"\n"), 0o644)
@@ -101,6 +164,49 @@ func TestInfoExitErrorCarriesMakeMKVMessage(t *testing.T) {
 	}
 	if ee.Code != 1 || len(ee.Messages) != 1 || ee.Messages[0].Code != 5010 {
 		t.Errorf("got code %d, messages %+v; want 1 and MSG 5010", ee.Code, ee.Messages)
+	}
+}
+
+// A long scan's progress doesn't push MakeMKV's messages out of what is
+// kept for the error.
+func TestInfoExitErrorKeepsMessagesBeforeLotsOfProgress(t *testing.T) {
+	var out strings.Builder
+	out.WriteString(`MSG:2003,0,0,"Error 'NOT READY' reading","Error 'NOT READY' reading"` + "\n")
+	for i := range 20000 { // about 400 KB, six times what is kept
+		fmt.Fprintf(&out, "PRGV:%d,%d,65536\n", i%65536, i%65536)
+	}
+	out.WriteString(`MSG:5010,0,0,"Failed to open disc","Failed to open disc"`) // the last line, with no newline
+	scan := filepath.Join(t.TempDir(), "failed.txt")
+	os.WriteFile(scan, []byte(out.String()), 0o644)
+	r := testRunner(t, fake.Scenario{Info: fake.Info{File: scan, ExitCode: 1}})
+
+	_, err := r.Info(context.Background(), "/dev/sr0")
+	var ee *ExitError
+	if !errors.As(err, &ee) {
+		t.Fatalf("err = %v, want *ExitError", err)
+	}
+	if !ee.Has(2003) || !ee.Has(5010) {
+		t.Errorf("messages %+v; want MSG 2003 and 5010", ee.Messages)
+	}
+}
+
+// dropProgress keeps everything but progress lines, a last line without a
+// newline included, however the writes split the lines.
+func TestDropProgress(t *testing.T) {
+	in := "MSG:1,0,0,\"a\",\"a\"\nPRGV:1,2,3\nPRGC:1,0,\"x\"\nTCOUNT:1\nMSG:2,0,0,\"b\",\"b\""
+	for _, size := range []int{1, 3, 7, len(in)} {
+		var b strings.Builder
+		d := &dropProgress{w: &b}
+		for s := in; s != ""; {
+			n := min(size, len(s))
+			d.Write([]byte(s[:n]))
+			s = s[n:]
+		}
+		d.end()
+		want := "MSG:1,0,0,\"a\",\"a\"\nTCOUNT:1\nMSG:2,0,0,\"b\",\"b\""
+		if b.String() != want {
+			t.Errorf("writes of %d: got %q, want %q", size, b.String(), want)
+		}
 	}
 }
 

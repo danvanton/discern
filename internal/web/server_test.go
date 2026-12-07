@@ -46,6 +46,7 @@ type fakeBackend struct {
 	settingsErr   error
 	posters       map[int]string // TMDb id → cached file
 	live          map[string]makemkv.Live
+	scan          map[string]makemkv.ScanProgress
 	trays         map[string]drive.State
 	events        map[int64][]jobs.Event
 	active        []int64 // the active jobs; 1 and 2 if nil
@@ -189,6 +190,11 @@ func (f *fakeBackend) Live(d string) (makemkv.Live, bool) {
 	return l, ok
 }
 
+func (f *fakeBackend) ScanProgress(d string) (makemkv.ScanProgress, bool) {
+	p, ok := f.scan[d]
+	return p, ok
+}
+
 func (f *fakeBackend) DriveState(d string) drive.State { return f.trays[d] }
 
 func (f *fakeBackend) DiscIndex() *discdb.Index { return f.discIndex }
@@ -329,6 +335,54 @@ func TestNoJobNumbersShown(t *testing.T) {
 	}
 }
 
+// A scan shows MakeMKV's own progress, the step it is on, the time to the
+// second, and a pulse while it runs (decision D85); before MakeMKV reports,
+// only the time.
+func TestScanningShowsMakeMKVsProgress(t *testing.T) {
+	b := newBackend()
+	now := time.Now()
+	b.jobs[5] = &jobs.Job{ID: 5, Drive: "/dev/sr2", State: jobs.Scanning, UpdatedAt: now}
+	b.active = []int64{1, 5}
+	b.events = map[int64][]jobs.Event{5: {
+		{At: now.Add(-4*time.Minute - 37*time.Second), To: jobs.Detected},
+		{At: now.Add(-4*time.Minute - 37*time.Second), From: jobs.Detected, To: jobs.Scanning},
+	}}
+	b.scan = map[string]makemkv.ScanProgress{"/dev/sr2": {Step: "Scanning contents", Done: 0.62}}
+	for _, page := range []string{"/jobs/5", "/fragments/jobs"} {
+		_, body := get(t, newServer(t, b), page)
+		for _, want := range []string{`value="62"`, "MakeMKV: Scanning contents", "4:3"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s is missing %q", page, want)
+			}
+		}
+	}
+	if _, body := get(t, newServer(t, b), "/fragments/jobs"); !strings.Contains(body, `class="card busy working"`) {
+		t.Error("a running scan's card should pulse (class working)")
+	}
+	if _, body := get(t, newServer(t, b), "/jobs/5"); !strings.Contains(body, `class="steps working"`) {
+		t.Error("a running scan's steps should pulse (class working)")
+	}
+
+	// Only a scanning job shows a scan: the next step doesn't inherit it.
+	b.jobs[5].State = jobs.Identifying
+	for _, page := range []string{"/jobs/5", "/fragments/jobs"} {
+		if _, body := get(t, newServer(t, b), page); strings.Contains(body, "Scanning contents") {
+			t.Errorf("%s shows the scan after it ended", page)
+		}
+	}
+	b.jobs[5].State = jobs.Scanning
+
+	b.scan = nil
+	_, body := get(t, newServer(t, b), "/jobs/5")
+	if strings.Contains(body, "MakeMKV:") || strings.Contains(body, "<progress") || !strings.Contains(body, "so far") {
+		t.Error("before MakeMKV reports, the page should show the time only")
+	}
+	// A job waiting for approval doesn't pulse.
+	if _, body := get(t, newServer(t, b), "/fragments/jobs"); strings.Contains(body, `class="card ask working"`) {
+		t.Error("a job waiting for approval shouldn't pulse")
+	}
+}
+
 // The ripping page shows the steps, the time so far and left, and the speeds
 // the watchdog measured (decisions D29, D30).
 func TestRippingPageShowsTimeAndSpeeds(t *testing.T) {
@@ -347,7 +401,7 @@ func TestRippingPageShowsTimeAndSpeeds(t *testing.T) {
 	for _, want := range []string{
 		`<li class="done"><span>Read the disc</span> <span class="muted small">3 min</span>`, // the scan, not the wait
 		`<li class="now"><span>Rip</span>`, `<li class="next"><span>Check the rip</span>`,
-		"<dt>Elapsed</dt><dd>18 min</dd>",
+		"<dt>Elapsed</dt><dd>18:0",           // to the second (D85): 18:00 or 18:01
 		"<dt>Left</dt><dd>about 25 min</dd>", // 18 min for 42%: 25 more for 58%
 		"<dt>Reading</dt><dd>27 MB/s</dd>", "<dt>Writing</dt><dd>26 MB/s</dd>",
 		`<dd class="verdict healthy">healthy</dd>`,

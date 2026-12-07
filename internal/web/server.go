@@ -65,6 +65,7 @@ type Backend interface {
 	// For the redesigned pages (decisions D23, D29-D31).
 	Poster(tmdbID int) (path, contentType string, ok bool)
 	Live(drive string) (makemkv.Live, bool)
+	ScanProgress(drive string) (makemkv.ScanProgress, bool)
 	DriveState(drive string) drive.State
 	// Diagnostics returns the folder of a saved diagnostics bundle (D37).
 	Diagnostics(name string) (dir string, ok bool)

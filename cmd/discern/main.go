@@ -230,6 +230,7 @@ func run(log *slog.Logger) error {
 	a.Trays = tracker
 	a.TrayGeneration = tracker.Generation
 	runner.OnLive = a.SetLive
+	runner.OnScan = a.SetScan
 	// A stalled rip's evidence, offered from the failure page (decision D37).
 	jobSteps.Diagnostics = filepath.Join(cfg.DataDir, "diagnostics")
 	jobSteps.Secrets = []string{cfg.MakeMKVKey}

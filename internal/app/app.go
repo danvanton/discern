@@ -66,6 +66,7 @@ type App struct {
 	mu      sync.Mutex
 	pending map[string]bool      // drives with a new disc waiting for the drive to free up
 	live    map[string]liveEntry // how each drive's rip is going (decision D30)
+	scan    map[string]scanEntry // how each drive's scan is going (decision D85)
 	// The tray generation at which a waiting disc went in, and at which each
 	// drive's disc was last read by a scan, when known (decision D82).
 	pendingAt, readAt map[string]uint64
@@ -85,7 +86,7 @@ const liveFresh = 2 * time.Minute
 func New(base context.Context, st *store.Store, engine *jobs.Engine, rc *radarr.Client, log *slog.Logger) *App {
 	return &App{store: st, engine: engine, radarr: rc, log: log, base: base,
 		pending: map[string]bool{}, pendingAt: map[string]uint64{}, readAt: map[string]uint64{},
-		live: map[string]liveEntry{}}
+		live: map[string]liveEntry{}, scan: map[string]scanEntry{}}
 }
 
 // start runs a job in the background. A job already running is left alone.
@@ -571,6 +572,37 @@ func (a *App) SetLive(drive string, l makemkv.Live) {
 	a.live[drive] = liveEntry{Live: l, at: time.Now()}
 }
 
+// scanEntry is a scan's latest progress, and when it came.
+type scanEntry struct {
+	makemkv.ScanProgress
+	at time.Time
+}
+
+// SetScan records how drive's scan is going. It is makemkv.Runner.OnScan
+// (decision D85). A zero report starts a scan: the drive's last report, from
+// an earlier attempt, is forgotten, and the page shows the time only.
+func (a *App) SetScan(drive string, p makemkv.ScanProgress) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if p == (makemkv.ScanProgress{}) {
+		delete(a.scan, drive)
+		return
+	}
+	a.scan[drive] = scanEntry{ScanProgress: p, at: time.Now()}
+}
+
+// ScanProgress returns how drive's scan is going, if MakeMKV reported
+// progress recently.
+func (a *App) ScanProgress(drive string) (makemkv.ScanProgress, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	e, ok := a.scan[drive]
+	if !ok || time.Since(e.at) > liveFresh {
+		return makemkv.ScanProgress{}, false
+	}
+	return e.ScanProgress, true
+}
+
 // Live returns how drive's rip is going, if it reported recently.
 func (a *App) Live(drive string) (makemkv.Live, bool) {
 	a.mu.Lock()
@@ -586,6 +618,7 @@ func (a *App) endLive(drive string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	delete(a.live, drive)
+	delete(a.scan, drive)
 }
 
 // DriveState is what drive's tray is doing, as the watcher last read it.

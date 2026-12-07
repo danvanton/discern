@@ -24,6 +24,9 @@ type card struct {
 	Quality string // "4K", "1080p", "720p", "DVD", or "" before a title is chosen
 	Timing  timing
 	Live    *makemkv.Live // nil unless ripping and the watchdog reported lately
+	// Scan is MakeMKV's progress through the disc's scan (decision D85):
+	// nil unless scanning and MakeMKV reported lately.
+	Scan *makemkv.ScanProgress
 }
 
 // Line is the card's second line: the year and the quality, whichever are
@@ -227,6 +230,11 @@ func (s *server) cardFor(ctx context.Context, j *jobs.Job, events []jobs.Event, 
 		if l, ok := s.b.Live(j.Drive); ok {
 			c.Live = &l
 			ripStart = l.Started
+		}
+	}
+	if j.State == jobs.Scanning {
+		if p, ok := s.b.ScanProgress(j.Drive); ok {
+			c.Scan = &p
 		}
 	}
 	c.Timing = timingFor(j, events, now, ripStart)

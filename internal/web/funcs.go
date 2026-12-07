@@ -98,6 +98,7 @@ var funcs = template.FuncMap{
 	"doing":   doing,
 	"tray":    trayLabel,
 	"minutes": format.Minutes,
+	"elapsed": format.Elapsed,
 	// left words an estimate: "about 25 min", or "under a minute" (never
 	// "about under a minute").
 	"left": func(d time.Duration) string {

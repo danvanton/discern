@@ -47,7 +47,7 @@
   </div>
   {{end}}
   {{if .Steps}}
-  <ol class="steps">
+  <ol class="steps{{if .Card.Timing.Running}} working{{end}}">
     {{range .Steps}}<li class="{{.State}}"><span>{{.Name}}</span>{{with .Detail}} <span class="muted small">{{.}}</span>{{end}}</li>
     {{end}}
   </ol>
@@ -55,7 +55,7 @@
   {{if copying .Job.State}}
   {{template "progress" .Job.Progress}}
   <dl class="stats">
-    <div><dt>Elapsed</dt><dd>{{if .Card.Timing.Running}}{{minutes .Card.Timing.Elapsed}}{{else}}–{{end}}</dd></div>
+    <div><dt>Elapsed</dt><dd>{{if .Card.Timing.Running}}{{elapsed .Card.Timing.Elapsed}}{{else}}–{{end}}</dd></div>
     <div><dt>Left</dt><dd>{{if .Card.Timing.LeftKnown}}{{left .Card.Timing.Left}}{{else}}estimating{{end}}</dd></div>
     {{with .Card.Live}}
     <div><dt>Reading</dt><dd>{{if .ReadKnown}}{{rate .ReadRate}}{{else}}–{{end}}</dd></div>
@@ -67,7 +67,8 @@
     {{end}}
   </dl>
   {{else if .Card.Timing.Running}}
-  <p class="muted small">{{minutes .Card.Timing.Elapsed}} so far</p>
+  {{with .Card.Scan}}{{template "progress" .Done}}{{with .Step}}<p class="small">MakeMKV: {{.}}</p>{{end}}{{end}}
+  <p class="muted small">{{elapsed .Card.Timing.Elapsed}} so far</p>
   {{end}}
   {{if failed .Job.State}}{{with explain .Job}}
   <div class="failure">

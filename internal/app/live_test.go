@@ -67,6 +67,35 @@ func TestLiveIsKeptPerDrive(t *testing.T) {
 	}
 }
 
+// A scan's progress is kept per drive while fresh, and forgotten when the
+// run ends (decision D85).
+func TestScanProgressIsKeptPerDrive(t *testing.T) {
+	a := New(context.Background(), nil, nil, nil, nil)
+	if _, ok := a.ScanProgress("/dev/sr0"); ok {
+		t.Error("a drive that never scanned has progress")
+	}
+	a.SetScan("/dev/sr0", makemkv.ScanProgress{Step: "Scanning contents", Done: 0.5})
+	if p, ok := a.ScanProgress("/dev/sr0"); !ok || p.Step != "Scanning contents" || p.Done != 0.5 {
+		t.Errorf("ScanProgress = %+v, %v", p, ok)
+	}
+	if _, ok := a.ScanProgress("/dev/sr1"); ok {
+		t.Error("another drive got sr0's progress")
+	}
+	a.SetScan("/dev/sr0", makemkv.ScanProgress{}) // a new attempt starts
+	if _, ok := a.ScanProgress("/dev/sr0"); ok {
+		t.Error("a retried scan kept the last attempt's progress")
+	}
+	a.SetScan("/dev/sr0", makemkv.ScanProgress{Step: "Opening disc", Done: 0.1})
+	a.endLive("/dev/sr0")
+	if _, ok := a.ScanProgress("/dev/sr0"); ok {
+		t.Error("progress outlived the run")
+	}
+	a.scan["/dev/sr0"] = scanEntry{ScanProgress: makemkv.ScanProgress{Done: 0.1}, at: time.Now().Add(-liveFresh - time.Second)}
+	if _, ok := a.ScanProgress("/dev/sr0"); ok {
+		t.Error("a stale report was shown")
+	}
+}
+
 // tmdbImages answers every request, whatever its address, with a PNG.
 type tmdbImages struct{ srv *httptest.Server }
 

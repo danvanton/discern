@@ -119,6 +119,20 @@ func TestParseInfoRejectsBadLine(t *testing.T) {
 	}
 }
 
+// A progress line that doesn't parse is skipped: it says nothing about the
+// disc, so failing the scan for it would fail closed on nothing (D85).
+func TestParseInfoSkipsBadProgressLine(t *testing.T) {
+	scan, err := os.ReadFile("../../testdata/makemkv/info-sample-movie.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := "PRGV:12,oops,65536\nPRGC:5010,0,\"torn\n"
+	d, err := ParseInfo(strings.NewReader(bad + string(scan)))
+	if err != nil || len(d.Titles) != 4 {
+		t.Errorf("ParseInfo = %v, %v; want the sample disc", d, err)
+	}
+}
+
 // Completeness checks: a scan cut short, or one whose values can't be read,
 // must be refused rather than used with titles or values missing.
 func TestParseInfoRefusesIncompleteOrUnreadableScans(t *testing.T) {

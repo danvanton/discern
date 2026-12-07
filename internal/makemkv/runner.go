@@ -40,6 +40,13 @@ type Runner struct {
 	// goroutine, so it must return quickly.
 	OnLive func(device string, l Live)
 
+	// OnScan, if set, is told how each scan is going whenever MakeMKV
+	// prints progress, with the drive it reads (decision D85). Each scan
+	// starts with a zero ScanProgress: nothing reported yet, so an earlier
+	// scan's last report is no longer current. It is called on its own
+	// goroutine, never holding up the scan's output.
+	OnScan func(device string, p ScanProgress)
+
 	// Seams for tests and for operating systems without /proc. They default
 	// to the /proc implementations on Linux.
 	readCounter func(pid int) (int64, error)
@@ -142,11 +149,12 @@ const (
 
 // Info scans the disc in device (for example "/dev/sr0"). The output is
 // parsed as it streams, so its size doesn't matter; only the last 64 KiB is
-// kept, to report MakeMKV's messages if the scan fails.
+// kept, less the progress lines, to report MakeMKV's messages if the scan
+// fails. MakeMKV's progress goes to OnScan.
 func (r *Runner) Info(ctx context.Context, device string) (*Disc, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.InfoTimeout)
 	defer cancel()
-	cmd := r.command(ctx, "-r", "--cache=1", "--minlength=0", "info", "dev:"+device)
+	cmd := r.command(ctx, "-r", "--progress=-same", "--cache=1", "--minlength=0", "info", "dev:"+device)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -158,13 +166,34 @@ func (r *Runner) Info(ctx context.Context, device string) (*Disc, error) {
 	}
 
 	tail := newCappedBuffer(keptOutputTail)
-	disc, parseErr := ParseInfo(io.TeeReader(stdout, tail))
+	kept := &dropProgress{w: tail} // a long scan's progress would push out its messages
+	var onScan func(ScanProgress)
+	if r.OnScan != nil {
+		onScan = func(p ScanProgress) { r.OnScan(device, p) }
+	}
+	scan := newProgressForwarder(onScan)
+	scan.send(ScanProgress{}) // a retried scan starts afresh
+	step := ""
+	disc, parseErr := parseInfo(io.TeeReader(stdout, kept), func(rec Record) {
+		switch p := rec.(type) {
+		case ProgressName:
+			if p.Current {
+				step = p.Name
+			}
+		case Progress:
+			if p.Max > 0 {
+				scan.send(ScanProgress{Step: step, Done: min(max(float64(p.Total)/float64(p.Max), 0), 1)})
+			}
+		}
+	})
+	scan.close()
 	if parseErr != nil {
 		// Keep the pipe drained so the process can't block on a full pipe;
 		// InfoTimeout still bounds how long that takes.
-		io.Copy(tail, stdout)
+		io.Copy(kept, stdout)
 	}
 	waitErr := cmd.Wait()
+	kept.end()
 
 	switch {
 	case waitErr == nil && parseErr == nil:
@@ -533,13 +562,13 @@ func asMessage(rec Record, err error) (Message, bool) {
 
 // progressForwarder hands progress to a callback on its own goroutine, keeping
 // only the latest value while the callback is busy. Sending never blocks.
-type progressForwarder struct {
-	ch   chan Progress
+type progressForwarder[T any] struct {
+	ch   chan T
 	done chan struct{}
 }
 
-func newProgressForwarder(fn func(Progress)) *progressForwarder {
-	f := &progressForwarder{ch: make(chan Progress, 1), done: make(chan struct{})}
+func newProgressForwarder[T any](fn func(T)) *progressForwarder[T] {
+	f := &progressForwarder[T]{ch: make(chan T, 1), done: make(chan struct{})}
 	go func() {
 		defer close(f.done)
 		for p := range f.ch {
@@ -553,7 +582,7 @@ func newProgressForwarder(fn func(Progress)) *progressForwarder {
 
 // send is only ever called from the one stdout-reading goroutine, so the
 // drain-then-send below can't race with another sender.
-func (f *progressForwarder) send(p Progress) {
+func (f *progressForwarder[T]) send(p T) {
 	select {
 	case f.ch <- p:
 	default:
@@ -570,7 +599,7 @@ func (f *progressForwarder) send(p Progress) {
 
 // close stops the forwarder after delivering what is waiting, and waits for
 // the last callback to return.
-func (f *progressForwarder) close() {
+func (f *progressForwarder[T]) close() {
 	close(f.ch)
 	<-f.done
 }
@@ -673,6 +702,38 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 		c.cut = true
 	}
 	return len(p), nil
+}
+
+// dropProgress passes the lines written to it on to w, less MakeMKV's
+// progress lines (PRGC, PRGT, PRGV). end passes on a last line that has no
+// newline.
+type dropProgress struct {
+	w    io.Writer
+	line []byte // the line so far
+}
+
+func (d *dropProgress) Write(p []byte) (int, error) {
+	for rest := p; len(rest) > 0; {
+		i := bytes.IndexByte(rest, '\n')
+		if i < 0 {
+			d.line = append(d.line, rest...)
+			if len(d.line) > maxLine { // no line is this long: keep memory bounded
+				d.end()
+			}
+			break
+		}
+		d.line = append(d.line, rest[:i+1]...)
+		d.end()
+		rest = rest[i+1:]
+	}
+	return len(p), nil
+}
+
+func (d *dropProgress) end() {
+	if !bytes.HasPrefix(d.line, []byte("PRG")) {
+		d.w.Write(d.line)
+	}
+	d.line = d.line[:0]
 }
 
 // ring keeps the last n items added. It is not safe for concurrent use on

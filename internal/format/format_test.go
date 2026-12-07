@@ -36,6 +36,22 @@ func TestClock(t *testing.T) {
 	}
 }
 
+func TestElapsed(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		0:                               "0:00",
+		42 * time.Second:                "0:42",
+		4*time.Minute + 37*time.Second:  "4:37",
+		59*time.Minute + 59*time.Second: "59:59",
+		time.Hour:                       "1:00:00",
+		time.Hour + 2*time.Minute + 3*time.Second: "1:02:03",
+		-time.Second: "0:00", // a clock a little behind
+	} {
+		if got := Elapsed(d); got != want {
+			t.Errorf("Elapsed(%v) = %q, want %q", d, got, want)
+		}
+	}
+}
+
 func TestMinutes(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		0:                                "under a minute",

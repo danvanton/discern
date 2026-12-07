@@ -50,7 +50,14 @@ type Backup struct {
 type Info struct {
 	File     string `json:"file"`      // robot output to print, as recorded
 	ExitCode int    `json:"exit_code"` // exit status afterwards
+	// ProgressMs, if set, prints progress before the scan's output: three
+	// named steps, like makemkvcon's, spread over this many milliseconds.
+	// Only with --progress=-same, as makemkvcon.
+	ProgressMs int `json:"progress_ms"`
 }
+
+// scanSteps are step names makemkvcon prints while scanning a disc.
+var scanSteps = []string{"Opening disc", "Processing title sets", "Scanning contents"}
 
 // Stall modes for Mkv.StallMode.
 const (
@@ -96,8 +103,12 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	var pos []string // arguments that are not options
+	var pos []string  // arguments that are not options
+	progress := false // makemkvcon prints progress only when asked
 	for _, a := range args {
+		if a == "--progress=-same" {
+			progress = true
+		}
 		if !strings.HasPrefix(a, "-") {
 			pos = append(pos, a)
 		}
@@ -108,7 +119,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 	switch pos[0] {
 	case "info":
-		return info(sc.Info, stdout, stderr)
+		return info(sc.Info, progress, stdout, stderr)
 	case "mkv":
 		if len(pos) != 4 {
 			fmt.Fprintln(stderr, "fake makemkvcon: usage: mkv <source> <title> <dir>")
@@ -132,7 +143,20 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-func info(in Info, stdout, stderr io.Writer) int {
+func info(in Info, progress bool, stdout, stderr io.Writer) int {
+	if in.ProgressMs > 0 && progress {
+		fmt.Fprintf(stdout, "PRGT:5010,0,\"Opening disc\"\n")
+		const ticks = 10 // per step
+		pause := time.Duration(in.ProgressMs) * time.Millisecond / (ticks * time.Duration(len(scanSteps)))
+		for i, name := range scanSteps {
+			fmt.Fprintf(stdout, "PRGC:5010,%d,%q\n", i, name)
+			for k := 1; k <= ticks; k++ {
+				total := (i*ticks + k) * 65536 / (ticks * len(scanSteps))
+				fmt.Fprintf(stdout, "PRGV:%d,%d,65536\n", k*65536/ticks, total)
+				time.Sleep(pause)
+			}
+		}
+	}
 	if in.File != "" {
 		data, err := os.ReadFile(in.File)
 		if err != nil {
