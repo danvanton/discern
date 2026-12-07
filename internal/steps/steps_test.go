@@ -503,6 +503,36 @@ func TestAReadWaitsForTheWatcher(t *testing.T) {
 	if len(reads) != 0 {
 		t.Errorf("reads = %v; want none when the watcher never saw the drive ready", reads)
 	}
+	// CheckDisc still trusts that scan from the generation before it, so an
+	// unchanged tray costs no rescan.
+	s.info = func(context.Context, string) (*makemkv.Disc, error) {
+		t.Error("CheckDisc rescanned, though the tray hasn't changed since the scan began")
+		return nil, errors.New("no rescan expected")
+	}
+	if err := s.CheckDisc(context.Background(), &jobs.Job{ID: 2, Drive: "/dev/sr0"}); err != nil {
+		t.Errorf("CheckDisc: %v", err)
+	}
+
+	// After a tray change CheckDisc rescans; with the watcher still behind,
+	// the rescan counts from the generation before it, so the next check
+	// with the tray unchanged reads nothing again.
+	tray.gen++
+	var rescans int
+	s.info, _ = scans(nil)
+	info := s.info
+	s.info = func(ctx context.Context, d string) (*makemkv.Disc, error) { rescans++; return info(ctx, d) }
+	j := &jobs.Job{ID: 2, Drive: "/dev/sr0", Disc: &makemkv.Disc{Volume: "DISC"}}
+	for range 2 {
+		if err := s.CheckDisc(context.Background(), j); err != nil {
+			t.Fatalf("CheckDisc: %v", err)
+		}
+	}
+	if rescans != 1 {
+		t.Errorf("rescans = %d; want 1 (the tray change), not one per check", rescans)
+	}
+	if len(reads) != 0 {
+		t.Errorf("reads = %v; want none while the watcher is behind", reads)
+	}
 }
 
 // With chosen languages the file is smaller by the tracks left out, so the

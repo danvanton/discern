@@ -1,10 +1,14 @@
 package drive
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -102,6 +106,9 @@ func TestStateNames(t *testing.T) {
 	if DiscOK.String() != "disc ready" || TrayOpen.String() != "tray open" {
 		t.Error("state names changed")
 	}
+	if s := State(9).String(); s != "state(9)" {
+		t.Errorf("an unknown state is named %q", s)
+	}
 }
 
 func TestTrackerCountsChanges(t *testing.T) {
@@ -174,5 +181,75 @@ func TestARemovedDiscIsReported(t *testing.T) {
 			t.Errorf("%s: OnRemoved ran %d times, want %d", c.name, removed, c.want)
 		}
 		mu.Unlock()
+	}
+}
+
+// lockedBuffer is a log destination the watcher's goroutine can write to
+// while the test reads it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Every change of a drive's state is logged once, with the tray generation
+// it brought the drive to, and so is the first read. Repeated reads of the
+// same state and a failing drive's ticks are not.
+func TestEveryStateChangeIsLogged(t *testing.T) {
+	boom := errors.New("drive gone")
+	sc := &script{
+		states: []State{DiscOK, DiscOK, TrayOpen, TrayOpen, NoDisc, Unknown, Unknown, NotReady, DiscOK, DiscOK},
+		errs:   []error{nil, nil, nil, nil, nil, boom, boom},
+	}
+	var out lockedBuffer
+	tr := NewTracker()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	w := &Watcher{Drives: []string{"/dev/sr0"}, Every: time.Millisecond, Status: sc.status,
+		OnDisc: func(context.Context, string) {}, Tracker: tr,
+		Log: slog.New(slog.NewJSONHandler(&out, nil))}
+	go func() { w.Run(ctx); close(done) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for !sc.done() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var rec struct {
+			Msg, From, To string
+			Gen           uint64 `json:"tray_gen"`
+		}
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		if rec.Msg == "drive state" {
+			got = append(got, fmt.Sprintf("%s>%s@%d", rec.From, rec.To, rec.Gen))
+		}
+	}
+	// The two failed reads raise the generation (a swap could go unseen)
+	// but log only the failure; the next good read logs from "unknown".
+	want := []string{
+		"unknown>disc ready@0",
+		"disc ready>tray open@1",
+		"tray open>no disc@2",
+		"unknown>not ready@5",
+		"not ready>disc ready@6",
+	}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("logged\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 }

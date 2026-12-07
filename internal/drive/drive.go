@@ -8,6 +8,7 @@ package drive
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -25,8 +26,15 @@ const (
 )
 
 func (s State) String() string {
-	return [...]string{"unknown", "no disc", "tray open", "not ready", "disc ready"}[s]
+	names := [...]string{"unknown", "no disc", "tray open", "not ready", "disc ready"}
+	if int(s) < 0 || int(s) >= len(names) {
+		return fmt.Sprintf("state(%d)", int(s))
+	}
+	return names[s]
 }
+
+// LogValue logs a state by its name: the JSON log would print the number.
+func (s State) LogValue() slog.Value { return slog.StringValue(s.String()) }
 
 // ErrUnsupported means drives can't be watched or ejected on this operating
 // system (anything but Linux). Discs are then started from the web UI's Scan
@@ -136,6 +144,9 @@ func (w *Watcher) Run(ctx context.Context) {
 			if w.Tracker != nil {
 				w.Tracker.observe(d, s, !first && s != last[d])
 			}
+			if s != last[d] {
+				w.logState(d, last[d], s)
+			}
 			if s == DiscOK && last[d] != DiscOK && !first {
 				w.Log.Info("disc inserted", "drive", d)
 				w.OnDisc(ctx, d)
@@ -153,6 +164,20 @@ func (w *Watcher) Run(ctx context.Context) {
 		case <-t.C:
 		}
 	}
+}
+
+// logState logs a drive's state when it changes (the first read that
+// gives a state counts, as a change from unknown), with the tray generation
+// when there is a tracker. A drive's log then shows every tray opening and closing, not
+// only the discs going in, and which generation a scan's read can be
+// matched to (decision D82).
+func (w *Watcher) logState(d string, from, to State) {
+	attrs := []any{"drive", d, "from", from, "to", to}
+	if w.Tracker != nil {
+		gen, _ := w.Tracker.Generation(d)
+		attrs = append(attrs, "tray_gen", gen)
+	}
+	w.Log.Info("drive state", attrs...)
 }
 
 // empty reports whether a drive in state s holds no disc: its tray is open,

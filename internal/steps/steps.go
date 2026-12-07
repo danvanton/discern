@@ -165,21 +165,33 @@ func (s *Steps) readGeneration(ctx context.Context, drv string) (uint64, bool) {
 	return s.Tray.Generation(drv)
 }
 
-// read records that j's disc was read at the tray generation gen, for
-// CheckDisc and the app (DiscRead).
-func (s *Steps) read(j *jobs.Job, gen uint64) {
+// read records that j's disc was read at the tray generation gen (known
+// when the watcher had seen the drive ready, readGeneration), for CheckDisc
+// and the app (DiscRead). If the watcher hadn't caught up, CheckDisc still
+// gets before, the generation from before the scan, as it did before D82: a
+// tray change after it raises the count past it, so the swap check stays
+// safe. Only the app's report needs the watcher to have seen the drive ready.
+func (s *Steps) read(j *jobs.Job, gen uint64, known bool, before uint64, beforeKnown bool) {
+	if !known && !beforeKnown {
+		return
+	}
+	at := gen
+	if !known {
+		at = before
+	}
 	s.mu.Lock()
-	s.scanned[j.ID] = gen
+	s.scanned[j.ID] = at
 	s.mu.Unlock()
-	if s.DiscRead != nil {
+	if known && s.DiscRead != nil {
 		s.DiscRead(j.Drive, gen)
 	}
 }
 
 func (s *Steps) Scan(ctx context.Context, j *jobs.Job) (*makemkv.Disc, error) {
+	before, beforeKnown := s.trayGeneration(j.Drive)
 	d, gen, known, err := s.scanDisc(ctx, j.Drive)
-	if err == nil && known {
-		s.read(j, gen)
+	if err == nil {
+		s.read(j, gen, known, before, beforeKnown)
 	}
 	return d, err
 }
@@ -214,9 +226,7 @@ func (s *Steps) CheckDisc(ctx context.Context, j *jobs.Job) error {
 	if len(now.Drives) > 0 {
 		j.Disc.Drives = now.Drives
 	}
-	if rknown {
-		s.read(j, rgen)
-	}
+	s.read(j, rgen, rknown, gen, known)
 	return nil
 }
 
