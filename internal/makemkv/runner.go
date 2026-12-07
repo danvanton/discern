@@ -67,6 +67,25 @@ type ExitError struct {
 	Stderr   []Message // the last lines of stderr, as plain text
 }
 
+// MakeMKV's messages about its own licence (decision D84), seen on the NAS:
+// at its first run after a start, makemkvcon 2.0.0 removed the expired beta
+// key Discern had written to its settings (5073), then refused to run
+// (5021). The next run, with no key, worked as an evaluation copy.
+const (
+	MsgTooOld     = 5021 // "This application version is too old. Please download the latest version … or enter a registration key …"
+	MsgKeyRemoved = 5073 // "Your temporary key has expired and was removed. Please restart the application."
+)
+
+// Has reports whether the run printed a message with code.
+func (e *ExitError) Has(code int) bool {
+	for _, m := range e.Messages {
+		if m.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
 // MakeMKVMessages are the run's messages, then its stderr lines, the best
 // clue to what went wrong.
 func (e *ExitError) MakeMKVMessages() []Message {

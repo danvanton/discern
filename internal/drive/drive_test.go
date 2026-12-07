@@ -91,6 +91,27 @@ func TestSwappingDiscsStartsOneJobEach(t *testing.T) {
 	}
 }
 
+// A drive whose disc spins up reads not ready and then ready again; the
+// disc never left, so it isn't a disc going in (decision D83). A drive that
+// read "no information" could have had its disc swapped, so it counts.
+func TestADriveReadyAgainWithoutTheTrayOpeningIsTheSameDisc(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		states []State
+		want   int
+	}{
+		{"spin-up after going in", []State{NoDisc, NotReady, DiscOK, NotReady, DiscOK, DiscOK}, 1},
+		{"spin-up of a disc there at start", []State{DiscOK, NotReady, DiscOK, DiscOK}, 0},
+		{"spinning up at start", []State{NotReady, DiscOK, DiscOK}, 0},
+		{"no information, then ready", []State{DiscOK, Unknown, DiscOK, DiscOK}, 1},
+		{"a second disc after a spin-up", []State{NoDisc, DiscOK, NotReady, DiscOK, TrayOpen, NotReady, DiscOK}, 2},
+	} {
+		if got := watch(t, &script{states: c.states}); len(got) != c.want {
+			t.Errorf("%s: OnDisc ran %d times, want %d", c.name, len(got), c.want)
+		}
+	}
+}
+
 func TestADriveThatErrorsAndRecoversCounts(t *testing.T) {
 	boom := errors.New("drive gone")
 	got := watch(t, &script{
@@ -99,6 +120,44 @@ func TestADriveThatErrorsAndRecoversCounts(t *testing.T) {
 	})
 	if len(got) != 1 {
 		t.Errorf("OnDisc ran %d times, want once after the drive came back", len(got))
+	}
+}
+
+// A drive that couldn't be read may have had its disc swapped meanwhile, so
+// the disc it reads afterwards counts as going in (decision D83).
+func TestADiscReadAfterTheDriveFailedCounts(t *testing.T) {
+	got := watch(t, &script{
+		states: []State{DiscOK, Unknown, DiscOK, DiscOK},
+		errs:   []error{nil, errors.New("drive gone"), nil},
+	})
+	if len(got) != 1 {
+		t.Errorf("OnDisc ran %d times, want once", len(got))
+	}
+	// Not when the failed read is the first: the disc was there at start.
+	for _, errs := range [][]error{{errors.New("drive settling")}, nil} {
+		if got := watch(t, &script{states: []State{Unknown, DiscOK, DiscOK}, errs: errs}); len(got) != 0 {
+			t.Errorf("first read failed (%v): OnDisc ran %d times, want none", errs, len(got))
+		}
+	}
+}
+
+// A spin-up flip isn't a tray change: the disc can't have been swapped, so
+// the count CheckDisc compares doesn't move (decision D83).
+func TestASpinUpDoesNotCountAsATrayChange(t *testing.T) {
+	tr := NewTracker()
+	sc := &script{states: []State{DiscOK, NotReady, DiscOK, NotReady, DiscOK, TrayOpen, NotReady, DiscOK}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	w := &Watcher{Drives: []string{"/dev/sr0"}, Every: time.Millisecond, Status: sc.status,
+		OnDisc: func(context.Context, string) {}, Tracker: tr, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	go func() { w.Run(ctx); close(done) }()
+	for !sc.done() {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	if gen, _ := tr.Generation("/dev/sr0"); gen != 2 {
+		t.Errorf("generation = %d; want 2 (tray open, then closed), not the spin-ups", gen)
 	}
 }
 
@@ -247,7 +306,7 @@ func TestEveryStateChangeIsLogged(t *testing.T) {
 		"disc ready>tray open@1",
 		"tray open>no disc@2",
 		"unknown>not ready@5",
-		"not ready>disc ready@6",
+		"not ready>disc ready@5", // a spin-up isn't a tray change (D83)
 	}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("logged\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))

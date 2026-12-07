@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/danvanton/discern/internal/settings"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -391,6 +392,44 @@ func TestScanDoesNotRetryOtherErrors(t *testing.T) {
 	s.info, calls = scans(errors.New("makemkvcon exited with status 1"))
 	if _, err := s.Scan(context.Background(), &jobs.Job{Drive: "/dev/sr0"}); err == nil || *calls != 1 {
 		t.Fatalf("err = %v after %d scans; want the error after 1", err, *calls)
+	}
+}
+
+// MakeMKV removed an expired key and asked to be started again: the scan
+// runs once more at once, and only once (decision D84).
+func TestScanRunsAgainOnceWhenMakeMKVRemovedItsKey(t *testing.T) {
+	removed := &makemkv.ExitError{Op: "info", Code: 253, Messages: []makemkv.Message{
+		{Code: makemkv.MsgKeyRemoved, Text: "Your temporary key has expired and was removed. Please restart the application."},
+		{Code: makemkv.MsgTooOld, Text: "This application version is too old."},
+	}}
+	s := New(nil, nil)
+	s.ScanRetryDelay = time.Hour // the restart doesn't wait
+	s.ScanAttempts = 1
+	var logged strings.Builder
+	s.Log = slog.New(slog.NewTextHandler(&logged, nil))
+	var calls *int
+	s.info, calls = scans(removed, nil)
+	if d, err := s.Scan(context.Background(), &jobs.Job{Drive: "/dev/sr0"}); err != nil || d == nil || *calls != 2 {
+		t.Fatalf("Scan = %v, %v after %d runs; want the second run's disc", d, err, *calls)
+	}
+	if !strings.Contains(logged.String(), "MAKEMKV_KEY") {
+		t.Errorf("the key's removal wasn't logged: %q", logged.String())
+	}
+	s.info, calls = scans(removed)
+	if _, err := s.Scan(context.Background(), &jobs.Job{Drive: "/dev/sr0"}); !errors.Is(err, removed) || *calls != 2 {
+		t.Fatalf("err = %v after %d runs; want MakeMKV's error after 2", err, *calls)
+	}
+	// An expired MakeMKV with no key to remove isn't run again.
+	expired := &makemkv.ExitError{Op: "info", Code: 253, Messages: []makemkv.Message{{Code: makemkv.MsgTooOld}}}
+	s.info, calls = scans(expired, nil)
+	if _, err := s.Scan(context.Background(), &jobs.Job{Drive: "/dev/sr0"}); !errors.Is(err, expired) || *calls != 1 {
+		t.Fatalf("err = %v after %d runs; want the expired error after 1", err, *calls)
+	}
+	// It doesn't take one of the incomplete scan's attempts.
+	s.ScanAttempts, s.ScanRetryDelay = 2, time.Millisecond
+	s.info, calls = scans(removed, notReady, nil)
+	if _, err := s.Scan(context.Background(), &jobs.Job{Drive: "/dev/sr0"}); err != nil || *calls != 3 {
+		t.Fatalf("err = %v after %d runs; want success on the third", err, *calls)
 	}
 }
 

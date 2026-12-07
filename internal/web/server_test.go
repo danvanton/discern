@@ -1271,3 +1271,17 @@ func TestAPartsPageShowsTheSet(t *testing.T) {
 		}
 	}
 }
+
+// Every failure kind the engine records is explained in plain words on the
+// failure page (decision D36).
+func TestEveryFailureKindHasPlainWords(t *testing.T) {
+	for _, k := range []string{
+		jobs.KindDiscChanged, jobs.KindScanIncomplete, jobs.KindMakeMKVExit, jobs.KindMakeMKVExpired,
+		jobs.KindRipStalled, jobs.KindRipHung, jobs.KindVerifySize, jobs.KindVerifyNoVideo,
+		jobs.KindVerifyNoAudio, jobs.KindVerifyLossless,
+	} {
+		if p := explain(&jobs.Job{Failure: &jobs.Failure{Kind: k}, Note: "note"}); p.What == "note" || p.Todo == "" {
+			t.Errorf("kind %q has no plain words", k)
+		}
+	}
+}

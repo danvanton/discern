@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -43,6 +44,10 @@ type Steps struct {
 	// drive has a readable disc (drive.WaitReady), so a disc still spinning
 	// up isn't scanned. Its error ends the scan.
 	WaitReady func(ctx context.Context, drive string) error
+
+	// Log, if set, is told what a step works around by itself, such as
+	// MakeMKV removing its expired key.
+	Log *slog.Logger
 
 	// DiscRead, if set, is told when a scan, or a rescan that found the
 	// job's disc, has read the disc in drive, with the tray generation its
@@ -107,10 +112,13 @@ func New(runner *makemkv.Runner, radarr *importer.Radarr) *Steps {
 	return s
 }
 
-// scanDisc scans the drive, retrying an incomplete scan. It also returns
+// scanDisc scans the drive, retrying an incomplete scan, and once at once a
+// scan where MakeMKV removed its expired key and asked to be started again
+// (makemkv.MsgKeyRemoved, decision D84). It also returns
 // the tray generation the successful attempt's read began at, and whether
 // that is known (readGeneration).
 func (s *Steps) scanDisc(ctx context.Context, drive string) (*makemkv.Disc, uint64, bool, error) {
+	keyRemoved := false
 	for attempt := 1; ; attempt++ {
 		if s.WaitReady != nil {
 			if err := s.WaitReady(ctx, drive); err != nil {
@@ -119,6 +127,15 @@ func (s *Steps) scanDisc(ctx context.Context, drive string) (*makemkv.Disc, uint
 		}
 		gen, known := s.readGeneration(ctx, drive)
 		d, err := s.info(ctx, drive)
+		var exit *makemkv.ExitError
+		if errors.As(err, &exit) && exit.Has(makemkv.MsgKeyRemoved) && !keyRemoved {
+			keyRemoved = true
+			attempt-- // MakeMKV's own restart, not a scan of the disc
+			if s.Log != nil {
+				s.Log.Warn("MakeMKV removed its expired key and is run again; remove or replace MAKEMKV_KEY, which Discern writes back at every start", "drive", drive)
+			}
+			continue
+		}
 		var inc *makemkv.IncompleteScanError
 		if !errors.As(err, &inc) {
 			return d, gen, known, err

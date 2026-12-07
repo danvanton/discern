@@ -51,12 +51,18 @@ func TestMakeMKVErrorKinds(t *testing.T) {
 	for want, err := range map[string]error{
 		KindScanIncomplete: &makemkv.IncompleteScanError{},
 		KindMakeMKVExit:    &makemkv.ExitError{},
+		KindMakeMKVExpired: &makemkv.ExitError{Messages: []makemkv.Message{{Code: makemkv.MsgTooOld}}},
 		KindRipStalled:     &makemkv.WatchdogError{Verdict: makemkv.Stalled},
 		KindRipHung:        &makemkv.WatchdogError{Verdict: makemkv.Hung},
 	} {
 		if got := describe("rip", fmt.Errorf("title 3: %w", err)).Kind; got != want {
 			t.Errorf("%T: kind %q; want %q", err, got, want)
 		}
+	}
+	// A key just removed may let the next run work: retry, not "expired".
+	removed := &makemkv.ExitError{Messages: []makemkv.Message{{Code: makemkv.MsgKeyRemoved}, {Code: makemkv.MsgTooOld}}}
+	if got := describe("rip", removed).Kind; got != KindMakeMKVExit {
+		t.Errorf("key removed, then too old: kind %q; want %q", got, KindMakeMKVExit)
 	}
 }
 

@@ -28,7 +28,7 @@ const MsgPlainText = 0
 // can.
 func (m Message) Problem() bool {
 	switch m.Code {
-	case MsgPlainText, msgReadError, msgTitleSkipped, msgTitleUndecodable, msgOpenFailed:
+	case MsgPlainText, msgReadError, msgTitleSkipped, msgTitleUndecodable, msgOpenFailed, MsgTooOld, MsgKeyRemoved:
 		return true
 	}
 	return false

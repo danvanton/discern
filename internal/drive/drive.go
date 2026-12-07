@@ -41,9 +41,11 @@ func (s State) LogValue() slog.Value { return slog.StringValue(s.String()) }
 // button.
 var ErrUnsupported = errors.New("optical drive control needs Linux")
 
-// Tracker counts tray changes per drive. Something that scanned a disc can
-// note the count, and later know the disc can't have been swapped if the
-// count hasn't moved. It also keeps the last state seen, for the dashboard.
+// Tracker counts tray changes per drive: the changes that could swap a
+// disc, to or from the tray open, the drive empty or unreadable. A flip
+// between "disc ready" and "not ready" isn't one (decision D83). Something
+// that scanned a disc can note the count, and later know the disc can't
+// have been swapped if the count hasn't moved. It also keeps the last state seen, for the dashboard.
 // It is safe for concurrent use.
 type Tracker struct {
 	mu    sync.Mutex
@@ -90,8 +92,12 @@ type Watcher struct {
 	Every  time.Duration
 	// Status reads a drive's state; Status() in this package by default.
 	Status func(device string) (State, error)
-	// OnDisc is called, on the watcher's goroutine, when a drive goes from
-	// any other state to DiscOK.
+	// OnDisc is called, on the watcher's goroutine, when a disc goes in: a
+	// drive reads DiscOK after it was seen with no disc (tray open, or closed
+	// and empty) or couldn't be read. A drive that goes from DiscOK to
+	// NotReady and back, as one does while its disc spins up, still holds
+	// the same disc: no disc can change without the tray opening (decision
+	// D83).
 	OnDisc func(ctx context.Context, device string)
 	// OnRemoved, if set, is called, on the watcher's goroutine, when a
 	// drive goes from holding a disc (or an unknown state) to having none:
@@ -106,10 +112,10 @@ type Watcher struct {
 
 // Run polls until ctx ends.
 //
-// Only a change to DiscOK starts anything. A disc already in the tray when
-// Discern starts does not: it may be one that was finished before the
-// restart, and ripping it again would be wrong. The user starts such a disc
-// with the Scan button.
+// Only a disc going in starts anything. A disc already in the tray when
+// Discern starts does not, even if it is still spinning up: it may be one
+// that was finished before the restart, and ripping it again would be
+// wrong. The user starts such a disc with the Scan button.
 func (w *Watcher) Run(ctx context.Context) {
 	status := w.Status
 	if status == nil {
@@ -117,6 +123,9 @@ func (w *Watcher) Run(ctx context.Context) {
 	}
 	last := map[string]State{}
 	lastErr := map[string]string{}
+	// emptied holds the drives seen with no disc, or unreadable, since they
+	// last read DiscOK: the next DiscOK there is a disc going in (D83).
+	emptied := map[string]bool{}
 	first := true
 	t := time.NewTicker(w.Every)
 	defer t.Stop()
@@ -134,7 +143,11 @@ func (w *Watcher) Run(ctx context.Context) {
 					lastErr[d] = err.Error()
 				}
 				last[d] = Unknown
-				// While a drive can't be read, a swap could go unseen.
+				// While a drive can't be read, a swap could go unseen. Not at
+				// the first read: a disc there at start is left alone.
+				if !first {
+					emptied[d] = true
+				}
 				if w.Tracker != nil {
 					w.Tracker.observe(d, Unknown, true)
 				}
@@ -142,14 +155,24 @@ func (w *Watcher) Run(ctx context.Context) {
 			}
 			delete(lastErr, d)
 			if w.Tracker != nil {
-				w.Tracker.observe(d, s, !first && s != last[d])
+				w.Tracker.observe(d, s, !first && s != last[d] && (couldSwap(s) || couldSwap(last[d])))
 			}
 			if s != last[d] {
 				w.logState(d, last[d], s)
 			}
+			if empty(s) || (s == Unknown && !first) {
+				emptied[d] = true
+			}
 			if s == DiscOK && last[d] != DiscOK && !first {
-				w.Log.Info("disc inserted", "drive", d)
-				w.OnDisc(ctx, d)
+				if emptied[d] {
+					w.Log.Info("disc inserted", "drive", d)
+					w.OnDisc(ctx, d)
+				} else {
+					w.Log.Info("the drive is ready again; the tray didn't open, so it is the same disc", "drive", d)
+				}
+			}
+			if s == DiscOK {
+				emptied[d] = false
 			}
 			if empty(s) && (first || !empty(last[d])) && w.OnRemoved != nil {
 				w.Log.Info("no disc in the drive", "drive", d, "state", s)
@@ -183,3 +206,7 @@ func (w *Watcher) logState(d string, from, to State) {
 // empty reports whether a drive in state s holds no disc: its tray is open,
 // or it is closed and empty.
 func empty(s State) bool { return s == TrayOpen || s == NoDisc }
+
+// couldSwap reports whether a disc could be changed while a drive is in
+// state s: it holds none, or it can't be read.
+func couldSwap(s State) bool { return empty(s) || s == Unknown }

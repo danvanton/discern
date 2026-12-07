@@ -27,6 +27,7 @@ const (
 	KindDiscChanged    = "disc-changed"    // ErrDiscChanged
 	KindScanIncomplete = "scan-incomplete" // makemkv.IncompleteScanError
 	KindMakeMKVExit    = "makemkv-exit"    // makemkv.ExitError
+	KindMakeMKVExpired = "makemkv-expired" // makemkv.ExitError with makemkv.MsgTooOld, no MsgKeyRemoved (D84)
 	KindRipStalled     = "rip-stalled"     // makemkv.WatchdogError, stalled
 	KindRipHung        = "rip-hung"        // makemkv.WatchdogError, hung
 	KindVerifySize     = "verify-size"     // the file isn't the size the scan gave
@@ -61,6 +62,10 @@ func describe(what string, err error) *Failure {
 		f.Kind = KindRipStalled
 	case errors.As(err, &dog) && dog.Verdict == makemkv.Hung:
 		f.Kind = KindRipHung
+	case errors.As(err, &exit) && exit.Has(makemkv.MsgTooOld) && !exit.Has(makemkv.MsgKeyRemoved):
+		// With the key just removed, the next run may work as an evaluation
+		// copy: that is a plain exit, which says to retry (D84).
+		f.Kind = KindMakeMKVExpired
 	case errors.As(err, &exit):
 		f.Kind = KindMakeMKVExit
 	case errors.As(err, &k):

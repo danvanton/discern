@@ -30,6 +30,8 @@ var plainWords = map[string]plain{
 		"Clean the disc and press Retry. If it fails again the same way, the disc may be damaged."},
 	jobs.KindMakeMKVExit: {"MakeMKV stopped with an error.",
 		"Retry once; if it fails the same way, the disc or MakeMKV can't handle this title. Any messages MakeMKV printed are under Details."},
+	jobs.KindMakeMKVExpired: {"MakeMKV has expired: this version is too old to run without a registration key.",
+		"Enter a MakeMKV registration key (MAKEMKV_KEY), or wait for MakeMKV's next version: Discern's weekly check pins it, and the next Discern release installs it. Then press Retry."},
 	jobs.KindRipStalled: {"The rip stalled: MakeMKV kept reading the disc but stopped writing.",
 		"Some UHD discs do this in MakeMKV 2.0.0. Retry may stall again; the diagnostics under Details are what a MakeMKV bug report needs."},
 	jobs.KindRipHung: {"The rip froze: MakeMKV stopped reading and writing.",

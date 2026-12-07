@@ -167,6 +167,7 @@ func run(log *slog.Logger) error {
 	tracker := drive.NewTracker()
 	jobSteps := steps.New(runner, imp)
 	jobSteps.Tray = tracker
+	jobSteps.Log = log
 	jobSteps.WaitReady = func(ctx context.Context, d string) error {
 		return drive.WaitReady(ctx, d, 2*time.Minute, time.Second)
 	}
