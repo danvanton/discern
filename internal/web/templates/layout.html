@@ -13,6 +13,7 @@
     <a href="/" class="brand">Discern</a>
     <span class="muted">{{.Version}}</span>
     <a href="/settings" class="nav button">Settings</a>
+    {{if .SignOut}}<form method="post" action="/logout" class="signout"><button type="submit">Sign out</button></form>{{end}}
   </header>
   <main>
     {{template "content" .}}

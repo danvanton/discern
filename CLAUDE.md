@@ -2,7 +2,7 @@
 
 Discern watches optical drives, works out which titles on a disc are the movie, rips them with MakeMKV (`makemkvcon`, run as a subprocess) and imports them into Radarr. It is written in Go 1.27 and is a single binary with a web UI.
 
-The design, every decision (D1–D85) and the reason for each are in `docs/DESIGN.md`. Read the relevant section before changing a part. When a change alters behaviour the design describes, update the design doc in the same change. New decisions get the next D-number in the decision log (section 17), marked Proposed until the owner accepts them.
+The design, every decision (D1–D89) and the reason for each are in `docs/DESIGN.md`. Read the relevant section before changing a part. When a change alters behaviour the design describes, update the design doc in the same change. New decisions get the next D-number in the decision log (section 17), marked Proposed until the owner accepts them.
 
 ## Layout
 
@@ -26,7 +26,7 @@ The design, every decision (D1–D85) and the reason for each are in `docs/DESIG
 | `internal/drive` | Linux tray status and eject (ioctls), the watcher and the tray-change tracker |
 | `internal/app` | runtime glue: starts and resumes jobs, ejects, health |
 | `internal/config` | settings from `DISCERN_*` environment variables |
-| `internal/web` | server-rendered UI (`html/template` + vendored htmx), Basic auth, health endpoints |
+| `internal/web` | server-rendered UI (`html/template` + vendored htmx), the login page and sessions, the API key, health endpoints |
 | `internal/format` | shared size and length formatting |
 | `internal/lang` | language codes and names; `Canonical` turns ISO 639-2/T codes (`fra`) into /B (`fre`) |
 | `internal/poster` | poster fetching and the cache in `/config/posters` (decisions D23, D31) |
@@ -70,7 +70,7 @@ gofmt -l .                       # must print nothing
 - **Web UI.**
   - Nothing inline (no scripts, no `style=`): the Content-Security-Policy forbids it.
   - Changes need same-origin requests.
-  - `/healthz` and `/readyz` are the only pages outside the login, and they reveal no details.
+  - `/healthz` and `/readyz` are the only pages outside the login that say anything, and they reveal no details (`/login` and `/static/` are outside it too).
 - **Untrusted input has limits.** Disc data counts as untrusted: it is validated, bounded and escaped.
 
 ## Working style

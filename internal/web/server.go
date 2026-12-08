@@ -6,8 +6,6 @@ package web
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -80,7 +78,10 @@ type Backend interface {
 // Options configures the server.
 type Options struct {
 	Username, Password string
-	NoAuth             bool // development only
+	NoAuth             bool     // development only
+	Sessions           Sessions // where sign-ins are kept; needed unless NoAuth
+	APIKey             string   // for scripts reading /api/ (D88); empty: none
+	SecureCookie       bool     // mark the login cookie Secure (D89)
 	Version            string
 	Log                *slog.Logger
 }
@@ -91,8 +92,10 @@ type server struct {
 	pages  map[string]*template.Template
 	log    *slog.Logger
 	guards *loginGuard
+	now    func() time.Time
 
-	trialWarned atomic.Bool // the trial tally's read failure was logged as a warning
+	trialWarned  atomic.Bool // the trial tally's read failure was logged as a warning
+	secureWarned atomic.Bool // a sign-in over plain HTTP with a Secure cookie was logged
 }
 
 // New returns the UI's handler.
@@ -100,16 +103,29 @@ func New(b Backend, opt Options) (http.Handler, error) {
 	if !opt.NoAuth && (opt.Username == "" || opt.Password == "") {
 		return nil, errors.New("web UI needs a username and password, or NoAuth for development")
 	}
+	if !opt.NoAuth && opt.Sessions == nil {
+		return nil, errors.New("web UI needs somewhere to keep sign-in sessions")
+	}
 	if opt.Log == nil {
 		opt.Log = slog.Default()
 	}
-	s := &server{b: b, opt: opt, pages: map[string]*template.Template{}, log: opt.Log, guards: newLoginGuard()}
+	s := &server{b: b, opt: opt, pages: map[string]*template.Template{}, log: opt.Log, guards: newLoginGuard(), now: time.Now}
 	for _, page := range []string{"dashboard.html", "job.html", "settings.html"} {
 		t, err := template.New("").Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/fragments.html", "templates/"+page)
 		if err != nil {
 			return nil, err
 		}
 		s.pages[page] = t
+	}
+	login, err := template.New("").ParseFS(templateFS, "templates/login.html")
+	if err != nil {
+		return nil, err
+	}
+	s.pages["login.html"] = login
+	if !opt.NoAuth {
+		if err := s.checkLogin(context.Background()); err != nil {
+			return nil, err
+		}
 	}
 	static, err := fs.Sub(staticFS, "static")
 	if err != nil {
@@ -132,11 +148,16 @@ func New(b Backend, opt Options) (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/jobs", s.apiJobs)
 	mux.HandleFunc("GET /posters/{tmdb}", s.poster)
 	mux.HandleFunc("GET /jobs/{id}/diagnostics.zip", s.diagnostics)
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 
 	// Health endpoints sit outside the login, for container health checks.
-	// They say whether Discern works, never anything secret.
+	// They say whether Discern works, never anything secret. So do the
+	// login page and the static files it needs (the stylesheet; htmx and
+	// toggle.js hold nothing secret either).
 	root := http.NewServeMux()
+	root.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+	root.HandleFunc("GET /login", s.loginPage)
+	root.Handle("POST /login", sameOrigin(http.HandlerFunc(s.login)))
+	root.Handle("POST /logout", sameOrigin(http.HandlerFunc(s.logout)))
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
 	root.HandleFunc("GET /readyz", s.readyz)
 	root.Handle("/", s.auth(sameOrigin(mux)))
@@ -160,42 +181,6 @@ func securityHeaders(next http.Handler) http.Handler {
 func limitBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-		next.ServeHTTP(w, r)
-	})
-}
-
-// auth is HTTP Basic authentication (v0.1; a login page comes later). Both
-// values are hashed before comparing, so the comparison takes the same time
-// whatever the input's length, and reveals nothing about the real values.
-func (s *server) auth(next http.Handler) http.Handler {
-	if s.opt.NoAuth {
-		return next
-	}
-	wantUser := sha256.Sum256([]byte(s.opt.Username))
-	wantPass := sha256.Sum256([]byte(s.opt.Password))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := clientIP(r)
-		if wait := s.guards.blocked(ip); wait > 0 {
-			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-			http.Error(w, "too many failed logins; try again later", http.StatusTooManyRequests)
-			return
-		}
-		u, p, ok := r.BasicAuth()
-		gotUser, gotPass := sha256.Sum256([]byte(u)), sha256.Sum256([]byte(p))
-		userOK := subtle.ConstantTimeCompare(gotUser[:], wantUser[:]) == 1
-		passOK := subtle.ConstantTimeCompare(gotPass[:], wantPass[:]) == 1
-		if !ok || !userOK || !passOK {
-			// A browser's first request carries no credentials at all; only
-			// a wrong username or password counts as a failed attempt.
-			if ok {
-				n := s.guards.fail(ip)
-				s.log.Warn("failed web login", "ip", ip, "user", u, "failures", n)
-			}
-			w.Header().Set("WWW-Authenticate", `Basic realm="Discern", charset="UTF-8"`)
-			http.Error(w, "login required", http.StatusUnauthorized)
-			return
-		}
-		s.guards.reset(ip)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -270,8 +255,9 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-// sameOrigin blocks cross-site request forgery: a browser sends Basic auth
-// with any request to this host, including a form another website submits.
+// sameOrigin blocks cross-site request forgery: a browser sends its cookie
+// with some requests another website causes (SameSite=Lax still allows a
+// link), and signing in from another site's form must fail too.
 // Changes are only accepted from Discern's own pages, which a browser marks
 // with an Origin header of this host (or Sec-Fetch-Site: same-origin).
 // Requests with neither header come from scripts like curl, which don't send
@@ -299,11 +285,19 @@ func fromThisSite(r *http.Request) bool {
 
 // Pages.
 
-type dashboardData struct {
+// chrome is what every page's header needs.
+type chrome struct {
 	Version string
-	Drives  []driveCard
-	Recent  []card
-	Error   string
+	SignOut bool // show the Sign out button: there is a login
+}
+
+func (s *server) chrome() chrome { return chrome{Version: s.opt.Version, SignOut: !s.opt.NoAuth} }
+
+type dashboardData struct {
+	chrome
+	Drives []driveCard
+	Recent []card
+	Error  string
 }
 
 // dashboardData lists each drive with its job, or its tray's state, and the
@@ -318,7 +312,7 @@ func (s *server) dashboardData(ctx context.Context) (dashboardData, error) {
 		return dashboardData{}, err
 	}
 	now := time.Now()
-	d := dashboardData{Version: s.opt.Version}
+	d := dashboardData{chrome: s.chrome()}
 	byDrive := map[string]*jobs.Job{}
 	for _, j := range active {
 		byDrive[j.Drive] = j // one active job per drive (the store's unique index)
@@ -370,13 +364,13 @@ func (s *server) jobsFragment(w http.ResponseWriter, r *http.Request) {
 }
 
 type jobData struct {
-	Version string
-	Job     *jobs.Job
-	Card    card
-	Steps   []step
-	Events  []jobs.Event
-	Review  review // the review page's parts, while the job needs the user
-	Error   string
+	chrome
+	Job    *jobs.Job
+	Card   card
+	Steps  []step
+	Events []jobs.Event
+	Review review // the review page's parts, while the job needs the user
+	Error  string
 	// Set lists the discs of the job's set, part 1 first, when it is a
 	// part of a split movie (D76); Job is nil for a part not ripped yet.
 	Set []setRow
@@ -398,7 +392,7 @@ func (s *server) jobView(ctx context.Context, j *jobs.Job) (jobData, error) {
 	if err != nil {
 		return jobData{}, err
 	}
-	d := jobData{Version: s.opt.Version, Job: j, Card: c, Steps: stepsFor(j, events, now), Events: events}
+	d := jobData{chrome: s.chrome(), Job: j, Card: c, Steps: stepsFor(j, events, now), Events: events}
 	if j.Part != nil {
 		parts, err := s.b.SetJobs(ctx, j.Part.Set)
 		if err != nil {
@@ -761,7 +755,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // The Settings page (decisions D21, D24, D25).
 
 type settingsData struct {
-	Version    string
+	chrome
 	Settings   settings.Settings
 	Choices    []lang.Language
 	Audio      []string // ticked boxes, most preferred first
@@ -827,7 +821,7 @@ func (s *server) saveSettings(w http.ResponseWriter, r *http.Request) {
 // showSettings renders the page. form, if set, is what was submitted, so a
 // rejected form keeps its boxes; otherwise the saved languages are shown.
 func (s *server) showSettings(w http.ResponseWriter, status int, d settingsData, form *settings.Languages) {
-	d.Version, d.Choices = s.opt.Version, lang.All
+	d.chrome, d.Choices = s.chrome(), lang.All
 	if d.Settings.AutoImport.Validate() != nil {
 		d.Settings.AutoImport = settings.AutoOff // unset, or unknown: off
 	}

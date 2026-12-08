@@ -38,9 +38,11 @@ type Config struct {
 	RadarrStagingDir     string // StagingDir as Radarr sees it
 	RadarrQualityProfile string
 
-	Username string // web UI login
-	Password string
-	NoAuth   bool // development only: turn the login off
+	Username     string // web UI login
+	Password     string
+	NoAuth       bool   // development only: turn the login off
+	APIKey       string // for scripts reading /api/v1/ (decision D88); empty: none
+	SecureCookie bool   // mark the login cookie Secure, behind HTTPS (decision D89)
 }
 
 // Getenv and ReadFile are what Load uses to read the environment and secret
@@ -75,6 +77,9 @@ func Load(getenv Getenv, readFile ReadFile) (Config, error) {
 		Username: r.str("DISCERN_USERNAME", ""),
 		Password: r.secret("DISCERN_PASSWORD"),
 		NoAuth:   r.boolean("DISCERN_INSECURE_NO_AUTH", false),
+
+		APIKey:       r.secret("DISCERN_API_KEY"),
+		SecureCookie: r.boolean("DISCERN_SECURE_COOKIE", false),
 	}
 	// Folders are made absolute: the staging path is handed to Radarr, which
 	// can't resolve a path relative to Discern's working directory.
@@ -109,6 +114,9 @@ func Load(getenv Getenv, readFile ReadFile) (Config, error) {
 		if c.Password != "" && len(c.Password) < 12 {
 			r.fail("DISCERN_PASSWORD must be at least 12 characters")
 		}
+	}
+	if c.APIKey != "" && len(c.APIKey) < 24 {
+		r.fail("DISCERN_API_KEY must be at least 24 characters")
 	}
 	if len(c.Drives) == 0 {
 		r.fail("DISCERN_DRIVES lists no drives")

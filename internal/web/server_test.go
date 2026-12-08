@@ -209,15 +209,37 @@ func (f *fakeBackend) Diagnostics(name string) (string, bool) {
 const user, pass = "dan", "correct horse battery"
 
 func newServer(t *testing.T, b *fakeBackend) *httptest.Server {
+	srv, _ := newServerWith(t, b, Options{})
+	return srv
+}
+
+// newServerWith starts a server with the test login and opt's other
+// choices. Unless opt brings its own sessions, a session for testToken is
+// already signed in.
+func newServerWith(t *testing.T, b *fakeBackend, opt Options) (*httptest.Server, *fakeSessions) {
 	t.Helper()
-	h, err := New(b, Options{Username: user, Password: pass, Version: "v0.1-test",
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	ss, _ := opt.Sessions.(*fakeSessions)
+	fresh := ss == nil
+	if fresh {
+		ss = newSessions()
+		opt.Sessions = ss
+	}
+	opt.Username, opt.Password, opt.Version = user, pass, "v0.1-test"
+	if opt.Log == nil {
+		opt.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	h, err := New(b, opt)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if fresh {
+		// The first start saves the login's fingerprint, which ends every
+		// session; sign the test in after it.
+		ss.set(testToken, time.Now().Add(sessionLife))
+	}
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, ss
 }
 
 // client never follows redirects, so tests can check where they point.
@@ -234,7 +256,7 @@ func do(t *testing.T, srv *httptest.Server, method, path string, form url.Values
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	if auth {
-		req.SetBasicAuth(user, pass)
+		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: testToken})
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
@@ -255,26 +277,35 @@ func get(t *testing.T, srv *httptest.Server, path string) (*http.Response, strin
 func TestLoginIsRequired(t *testing.T) {
 	srv := newServer(t, newBackend())
 	resp, _ := do(t, srv, "GET", "/", nil, false, nil)
-	if resp.StatusCode != 401 || !strings.Contains(resp.Header.Get("WWW-Authenticate"), "Basic") {
-		t.Errorf("no login: %d %q", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+	if resp.StatusCode != 303 || resp.Header.Get("Location") != "/login" {
+		t.Errorf("signed out: %d to %q; want the login page", resp.StatusCode, resp.Header.Get("Location"))
 	}
-	req, _ := http.NewRequest("GET", srv.URL+"/", nil)
-	req.SetBasicAuth(user, "wrong password")
-	if resp, _ := client.Do(req); resp.StatusCode != 401 {
-		t.Errorf("wrong password: %d", resp.StatusCode)
+	resp, _ = do(t, srv, "GET", "/jobs/1?q=spider", nil, false, nil)
+	if want := "/login?next=%2Fjobs%2F1%3Fq%3Dspider"; resp.Header.Get("Location") != want {
+		t.Errorf("signed out on a job page: to %q, want %q (back to the page afterwards)", resp.Header.Get("Location"), want)
+	}
+	resp, _ = do(t, srv, "POST", "/jobs/1/cancel", url.Values{}, false, map[string]string{"Origin": srv.URL})
+	if resp.StatusCode != 303 || resp.Header.Get("Location") != "/login" {
+		t.Errorf("signed-out change: %d to %q; want the login page", resp.StatusCode, resp.Header.Get("Location"))
 	}
 	if resp, _ := get(t, srv, "/"); resp.StatusCode != 200 {
-		t.Errorf("right login: %d", resp.StatusCode)
+		t.Errorf("signed in: %d", resp.StatusCode)
 	}
-	// Health endpoints work without a login, for container health checks.
-	if resp, _ := do(t, srv, "GET", "/healthz", nil, false, nil); resp.StatusCode != 200 {
-		t.Errorf("/healthz: %d", resp.StatusCode)
+	// Health endpoints work without a login, for container health checks,
+	// and the login page and its stylesheet must too.
+	for _, path := range []string{"/healthz", "/login", "/static/style.css"} {
+		if resp, _ := do(t, srv, "GET", path, nil, false, nil); resp.StatusCode != 200 {
+			t.Errorf("%s signed out: %d", path, resp.StatusCode)
+		}
 	}
 }
 
 func TestNoAuthNeedsToBeExplicit(t *testing.T) {
 	if _, err := New(newBackend(), Options{}); err == nil {
 		t.Error("built a UI with no login and no NoAuth")
+	}
+	if _, err := New(newBackend(), Options{Username: user, Password: pass}); err == nil {
+		t.Error("built a UI with a login but nowhere to keep sessions")
 	}
 	if _, err := New(newBackend(), Options{NoAuth: true}); err != nil {
 		t.Error(err)
@@ -518,8 +549,8 @@ func TestDiagnosticsDownload(t *testing.T) {
 	if resp, _ := get(t, srv, "/jobs/3/diagnostics.zip"); resp.StatusCode != 404 {
 		t.Errorf("a missing bundle: %d; want 404", resp.StatusCode)
 	}
-	if resp, _ := do(t, srv, "GET", "/jobs/3/diagnostics.zip", nil, false, nil); resp.StatusCode != 401 {
-		t.Errorf("without the login: %d; want 401", resp.StatusCode)
+	if resp, _ := do(t, srv, "GET", "/jobs/3/diagnostics.zip", nil, false, nil); resp.StatusCode != 303 {
+		t.Errorf("without the login: %d; want 303 to the login page", resp.StatusCode)
 	}
 }
 
@@ -564,8 +595,8 @@ func TestPosters(t *testing.T) {
 			t.Errorf("%s: %d; want 404", bad, resp.StatusCode)
 		}
 	}
-	if resp, _ := do(t, srv, "GET", "/posters/603", nil, false, nil); resp.StatusCode != 401 {
-		t.Errorf("a poster without the login: %d; want 401", resp.StatusCode)
+	if resp, _ := do(t, srv, "GET", "/posters/603", nil, false, nil); resp.StatusCode != 303 {
+		t.Errorf("a poster without the login: %d; want 303 to the login page", resp.StatusCode)
 	}
 }
 
@@ -1006,17 +1037,12 @@ func TestHealthShowsAutoImport(t *testing.T) {
 func TestRepeatedFailedLoginsAreLockedOut(t *testing.T) {
 	srv := newServer(t, newBackend())
 	try := func(password string) int {
-		req, _ := http.NewRequest("GET", srv.URL+"/", nil)
-		req.SetBasicAuth(user, password)
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
+		resp, _ := do(t, srv, "POST", "/login", url.Values{"username": {user}, "password": {password}}, false,
+			map[string]string{"Origin": srv.URL})
 		return resp.StatusCode
 	}
-	// A first request without credentials doesn't count.
-	do(t, srv, "GET", "/", nil, false, nil)
+	// Opening the login page doesn't count.
+	do(t, srv, "GET", "/login", nil, false, nil)
 	for i := 1; i < maxFailures; i++ {
 		if got := try("guess"); got != 401 {
 			t.Fatalf("attempt %d: %d, want 401", i, got)

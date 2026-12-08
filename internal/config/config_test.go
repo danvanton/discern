@@ -127,6 +127,24 @@ func TestPasswordRules(t *testing.T) {
 	}
 }
 
+// The API key is optional, but a short one is refused (D88).
+func TestAPIKey(t *testing.T) {
+	c, err := Load(env(with(nil)), files(nil))
+	if err != nil || c.APIKey != "" || c.SecureCookie {
+		t.Errorf("default: key %q, secure %v, err %v; want none, false", c.APIKey, c.SecureCookie, err)
+	}
+	if _, err := Load(env(with(map[string]string{"DISCERN_API_KEY": "short-key"})), files(nil)); err == nil ||
+		!strings.Contains(err.Error(), "at least 24") {
+		t.Errorf("short key: err = %v", err)
+	}
+	c, err = Load(env(with(map[string]string{
+		"DISCERN_API_KEY_FILE": "/run/secrets/key", "DISCERN_SECURE_COOKIE": "true",
+	})), files(map[string]string{"/run/secrets/key": "0123456789abcdef01234567\n"}))
+	if err != nil || c.APIKey != "0123456789abcdef01234567" || !c.SecureCookie {
+		t.Errorf("key file: key %q, secure %v, err %v", c.APIKey, c.SecureCookie, err)
+	}
+}
+
 func TestMissingSecretFile(t *testing.T) {
 	_, err := Load(env(with(map[string]string{"DISCERN_RADARR_API_KEY": "", "DISCERN_RADARR_API_KEY_FILE": "/nope"})), files(nil))
 	if err == nil || !errors.Is(err, os.ErrNotExist) {

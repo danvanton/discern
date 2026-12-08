@@ -252,6 +252,7 @@ func run(log *slog.Logger) error {
 
 	handler, err := web.New(a, web.Options{
 		Username: cfg.Username, Password: cfg.Password, NoAuth: cfg.NoAuth, Version: version, Log: log,
+		Sessions: st, APIKey: cfg.APIKey, SecureCookie: cfg.SecureCookie,
 	})
 	if err != nil {
 		return err

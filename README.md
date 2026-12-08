@@ -56,6 +56,8 @@ Everything else is on the web UI's **Settings** page, saved in Discern's databas
 | `DISCERN_RADARR_API_KEY` | (required) | or `_FILE` |
 | `DISCERN_RADARR_ROOT_FOLDER` | (required) | where Radarr adds new movies, as Radarr sees it |
 | `DISCERN_USERNAME`, `DISCERN_PASSWORD` | (required) | web UI login; the password needs at least 12 characters; or `_FILE` |
+| `DISCERN_API_KEY` | (none) | key for scripts reading `/api/v1/`, sent as `Authorization: Bearer <key>`; at least 24 characters; or `_FILE`. Without it, the API answers only a signed-in browser |
+| `DISCERN_SECURE_COOKIE` | `false` | mark the login cookie Secure; set it only when Discern is reached over HTTPS (a reverse proxy), or signing in stops working |
 | `DISCERN_LISTEN` | `:8790` | |
 | `DISCERN_DATA_DIR` | `/config` | the database |
 | `DISCERN_STAGING_DIR` | `/media/staging` | rips wait here; put it on the same filesystem as the library. Relative paths are made absolute |
