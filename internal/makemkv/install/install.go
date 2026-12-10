@@ -35,8 +35,14 @@ import (
 	"time"
 )
 
-// DownloadURL is where MakeMKV publishes its Linux tarballs.
+// DownloadURL is where MakeMKV publishes its Linux tarballs. Once a newer
+// release is out, MakeMKV moves the older one's files to oldDir under it.
 const DownloadURL = "https://www.makemkv.com/download/"
+
+// oldDir is MakeMKV's archive folder for releases that are no longer the
+// newest. A pinned release is looked for there when the main folder answers
+// 404; its checksum is checked the same either way.
+const oldDir = "old/"
 
 // EULAURL is MakeMKV's licence, which the user accepts with
 // MAKEMKV_ACCEPT_EULA=yes.
@@ -196,7 +202,8 @@ func (in *Installer) removeOtherVersions() {
 	}
 }
 
-// download saves BaseURL+name to dst and returns its SHA-256 in hex.
+// download saves BaseURL+name, or BaseURL+oldDir+name once MakeMKV has
+// moved it there, to dst and returns its SHA-256 in hex.
 func (in *Installer) download(ctx context.Context, name, dst string) (string, error) {
 	base, client, limit := in.BaseURL, in.Client, in.maxTarball
 	if base == "" {
@@ -208,11 +215,11 @@ func (in *Installer) download(ctx context.Context, name, dst string) (string, er
 	if limit == 0 {
 		limit = maxTarball
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+name, nil)
-	if err != nil {
-		return "", err
+	resp, err := get(ctx, client, base+name)
+	if err == nil && resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		resp, err = get(ctx, client, base+oldDir+name)
 	}
-	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("downloading %s: %w", name, err)
 	}
@@ -240,6 +247,14 @@ func (in *Installer) download(ctx context.Context, name, dst string) (string, er
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func get(ctx context.Context, client *http.Client, url string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	return client.Do(req)
 }
 
 // extract copies the files makemkvcon needs out of the tarball into root,

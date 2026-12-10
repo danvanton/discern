@@ -455,6 +455,7 @@ The target is about precision, not coverage: **under 0.5% wrong among the discs 
   - It does nothing unless `MAKEMKV_ACCEPT_EULA=yes`. Discern then stops with a message pointing to the EULA. Withdrawing the acceptance stops Discern using an existing install too.
   - If `/config/makemkv/<version>/installed.json` matches the pinned release and this CPU, it is done: a no-op.
   - Otherwise it downloads `makemkv-bin-<version>.tar.gz` (19 MB for 2.0.0) and compares its SHA-256 with the pin. The tarball is opened only after that check passes: verify before parse.
+  - Once a newer release is out, MakeMKV moves the older one's files to `download/old/`. A 404 from the main folder sends the installer there, and the image build's `scripts/fetch-makemkv-oss.sh` too, with the same hash check. Found on 2026-12-10, when 2.1.0's release made the 2.0.0 image build fail.
   - It copies out five files by exact name (`bin/<arch>/makemkvcon`, the three data files, the EULA), laid out as MakeMKV's own `make install` does. `makemkvcon` finds its data in `../share/MakeMKV`, relative to itself.
   - It builds everything in a temporary folder and renames it into place, so an install is either complete or absent. The marker is written last. Leftovers of an interrupted install, and older versions, are removed.
   - Setting `DISCERN_MAKEMKVCON` turns the installer off and uses that program instead. This is for the fake `makemkvcon` in development.
