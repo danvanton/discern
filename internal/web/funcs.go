@@ -94,13 +94,14 @@ var funcs = template.FuncMap{
 	"remuxable": remuxable,
 	// live: the page refreshes while the job moves. A join holds no drive
 	// but moves.
-	"live":    func(s jobs.State) bool { return (s.Active() && s != jobs.NeedsYou) || s == jobs.Joining },
-	"name":    jobName,
-	"explain": explain,
-	"doing":   doing,
-	"tray":    trayLabel,
-	"minutes": format.Minutes,
-	"elapsed": format.Elapsed,
+	"live":      func(s jobs.State) bool { return (s.Active() && s != jobs.NeedsYou) || s == jobs.Joining },
+	"name":      jobName,
+	"explain":   explain,
+	"doing":     doing,
+	"tray":      trayLabel,
+	"driveName": driveName,
+	"minutes":   format.Minutes,
+	"elapsed":   format.Elapsed,
 	// left words an estimate: "about 25 min", or "under a minute" (never
 	// "about under a minute").
 	"left": func(d time.Duration) string {

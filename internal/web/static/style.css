@@ -49,14 +49,16 @@ body {
 .signout { margin: 0; }
 /* Over the poster the bar sits on a short fade to dark, so it reads on a
    bright poster or one with credits at the top (decision D90). */
-.home .top {
+.home .top, .job .top {
   position: absolute;
   top: 0; left: 0; right: 0;
   z-index: 3;
   padding-bottom: 2.5rem;
   background: linear-gradient(180deg, rgba(8, 9, 12, 0.72), rgba(8, 9, 12, 0));
+  pointer-events: none; /* taps go through the fade to what lies under it */
 }
-.home .top .button, .home .signout button { background: rgba(8, 9, 12, 0.35); border-color: rgba(255, 255, 255, 0.22); }
+.home .top a, .home .top form, .job .top a, .job .top form { pointer-events: auto; }
+.home .top .button, .home .signout button, .job .top .button, .job .signout button { background: rgba(8, 9, 12, 0.35); border-color: rgba(255, 255, 255, 0.22); }
 
 /* The login page: one small panel in the middle. */
 .login { max-width: 22rem; margin: 3rem auto; }
@@ -66,7 +68,7 @@ body {
 .login button { width: 100%; margin-top: 1.25rem; }
 
 main { max-width: 1100px; margin: 0 auto; padding: 0.75rem; }
-.home main { max-width: none; padding: 0; }
+.home main, .job main { max-width: none; padding: 0; }
 .home main > :not(#jobs) { max-width: 1100px; margin-left: auto; margin-right: auto; padding: 0 1.25rem; }
 /* An error sits below the top bar, which floats over the poster. */
 .home main > .notice { margin-top: 4.5rem; }
@@ -250,7 +252,7 @@ a.card:hover { border-color: var(--accent); }
 .hero-title { font: 500 clamp(2.4rem, 10vw, 4.6rem)/1.02 var(--title); margin: 0.35rem 0 0.45rem; overflow-wrap: anywhere; }
 .hero-title a { color: inherit; text-decoration: none; }
 .hero-title a:hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 0.12em; }
-.hero-line { color: var(--muted); }
+.hero-line { color: var(--muted); overflow-wrap: anywhere; }
 .hero progress.bar { height: 3px; margin: 1.1rem 0 0.5rem; background: rgba(255, 255, 255, 0.2); }
 .hero progress.bar::-webkit-progress-bar { background: rgba(255, 255, 255, 0.2); }
 .hero-time { display: flex; justify-content: space-between; gap: 1rem; color: var(--muted); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
@@ -294,12 +296,14 @@ a.card:hover { border-color: var(--accent); }
 .card.working .doing::before { content: "●"; color: var(--busy); margin-right: 0.4rem; }
 .steps.working li.now::before,
 .card.working .doing::before,
-.hero.working .dot { animation: pulse 2s ease-in-out infinite; }
+.hero.working .dot,
+.status.working .dot { animation: pulse 2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.25; } }
 @media (prefers-reduced-motion: reduce) {
   .steps.working li.now::before,
   .card.working .doing::before,
-  .hero.working .dot { animation: none; }
+  .hero.working .dot,
+  .status.working .dot { animation: none; }
 }
 .steps li.next { color: var(--muted); }
 .steps li.next::before { content: "○"; }
@@ -468,3 +472,47 @@ details.search > summary, details.by-id > summary { cursor: pointer; color: var(
 .messages li.problem { color: var(--bad); }
 .messages code { color: var(--muted); }
 .messages li.problem code { color: inherit; }
+
+/* The job page (decision D93): the dashboard's poster, shorter, with what
+   the job is doing over its dark part; the steps become a row of segments,
+   the speeds one row under them, and the disc and the history quiet rows
+   below. */
+.job-hero { min-height: 0; padding-top: 44vh; padding-top: 44svh; }
+.job-hero .hero-art, .job-hero::after { height: 72vh; height: 72svh; }
+.job-hero .back { position: absolute; top: 3.6rem; left: 1.25rem; margin: 0; }
+.job-hero .back .button { background: rgba(8, 9, 12, 0.35); border-color: rgba(255, 255, 255, 0.22); }
+.job-hero .alert { margin-bottom: 1rem; }
+/* The title stays out of the 2-second refresh (#status), so a screen
+   reader or a selection keeps its place; the state line is still drawn
+   above it, as on the dashboard. */
+.job-hero .hero-body { display: flex; flex-direction: column; }
+.job-hero #status { display: contents; }
+.job-hero .hero-state { order: -1; }
+.status.ask .dot { background: var(--ask); }
+.status.ok .dot { background: var(--ok); }
+.status.bad .dot { background: var(--bad); }
+.status.off .dot { background: var(--off); }
+.job .steps { display: flex; gap: 0.4rem; margin: 1.25rem 0 0; }
+.job .steps li { flex: 1; min-width: 0; padding: 0.5rem 0 0; border-top: 2px solid rgba(255, 255, 255, 0.18); color: var(--muted); font-size: 0.8rem; line-height: 1.3; font-weight: 400; }
+.job .steps li::before { content: none; }
+.job .steps li .small { display: block; font-size: 0.75rem; }
+.job .steps li.done { border-color: rgba(255, 255, 255, 0.6); color: var(--text); }
+.job .steps li.now { border-color: #fff; color: #fff; font-weight: 600; }
+.job .steps li.failed { border-color: var(--bad); color: var(--bad); font-weight: 600; }
+.job .steps.working li.now { animation: pulse 2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .job .steps.working li.now { animation: none; } }
+.job .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; margin: 1rem 0 0; }
+.job .stats dd { font-weight: 400; }
+.job .failure { margin: 1.1rem 0 0; }
+.job .actions { margin-top: 1.25rem; }
+.job .rows { max-width: 40rem; margin: 0 1.25rem 2.5rem; border-top: 1px solid var(--line); }
+.job .rows details.panel { background: none; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; margin: 0; padding: 0.9rem 0; }
+.job .rows details.panel > summary { display: flex; justify-content: space-between; gap: 1rem; font-weight: 400; }
+
+@media (min-width: 900px) {
+  .job-hero { min-height: min(88vh, 50rem); padding: 7rem 3.5rem 2.5rem; }
+  .job-hero .hero-art { height: 100%; }
+  .job-hero::after { height: auto; bottom: 0; }
+  .job-hero .back { top: 4rem; left: 3.5rem; }
+  .job .rows { margin: 0 3.5rem 3rem; }
+}

@@ -1,6 +1,13 @@
 {{define "title"}}{{name .Job}} · Discern{{end}}
 
+{{/* The job page takes the dashboard's look (decisions D90, D93): the
+     film's poster across the top, or a drawn disc until there is one,
+     with what the job is doing over its dark part, then the disc and the
+     history as quiet rows. The review page keeps its own layout for now. */}}
+{{define "page"}}{{if not (waiting .Job.State)}}job{{end}}{{end}}
+
 {{define "content"}}
+{{if waiting .Job.State}}
 <p><a href="/" class="button">← All jobs</a></p>
 <header class="job-head">
   {{template "poster" .Card}}
@@ -11,40 +18,60 @@
   </div>
 </header>
 {{if .Error}}<p class="alert" role="alert">{{.Error}}</p>{{end}}
-
-{{if waiting .Job.State}}
 {{template "review" .}}
 {{else}}
-{{template "status" .}}
-{{if .Job.Disc}}
+<section class="hero job-hero">
+  {{if .Card.Poster}}<img class="hero-art" src="/posters/{{.Job.Movie.TMDbID}}" alt="">
+  {{else}}<div class="hero-disc">{{template "disc"}}{{with .Job.Disc}}{{with .Volume}}<p class="disc-label">{{.}}</p>{{end}}{{end}}</div>{{end}}
+  <p class="back"><a href="/" class="button">← All jobs</a></p>
+  {{if .Error}}<p class="alert" role="alert">{{.Error}}</p>{{end}}
+  <div class="hero-body">
+    <h1 class="hero-title">{{name .Job}}</h1>
+    <p class="hero-line">{{with .Job.Movie}}{{if .Year}}{{.Year}} · {{end}}{{end}}{{with .Card.Quality}}{{.}} · {{end}}Drive <span title="{{.Job.Drive}}">{{driveName .Job.Drive}}</span></p>
+    {{template "status" .}}
+  </div>
+</section>
+{{end}}
+
+<div class="rows">
+{{if and .Job.Disc (not (waiting .Job.State))}}
 <details class="panel">
-  <summary>Titles on the disc</summary>
+  <summary>Titles on the disc <span class="muted small">{{len .Job.Disc.Titles}}</span></summary>
   {{template "titles" .}}
 </details>
 {{end}}
-{{end}}
-
 <details class="panel">
-  <summary>History</summary>
+  <summary>History <span class="muted small">started {{when .Job.CreatedAt}}</span></summary>
   <ol class="events">
     {{range .Events}}
     <li><span class="muted small">{{when .At}}</span> {{if .From}}{{label .From}} → {{end}}<strong>{{label .To}}</strong>{{if .Note}} <span class="muted">{{.Note}}</span>{{end}}</li>
     {{end}}
   </ol>
 </details>
+</div>
 {{end}}
 
-{{/* Refreshed every 2 seconds while the job moves: its steps and, during
-     the rip, the time and the speeds (decisions D29, D30). */}}
+{{/* Refreshed every 2 seconds while the job moves: what it is doing, its
+     steps and, while it copies, the time and the speeds (decisions D29,
+     D30). It sits over the poster's dark part, under the title, which
+     doesn't change while the job moves. A page drawn without a poster
+     asks with ?poster=none, so it reloads once the poster arrives. */}}
 {{define "status"}}
-<section id="status" class="panel"{{if live .Job.State}} hx-get="/fragments/jobs/{{.Job.ID}}" hx-trigger="every 2s" hx-swap="outerHTML"{{end}}>
-  <p class="doing">{{doing .Job}}</p>
+<div id="status" class="status {{kind .Job.State}}{{if .Card.Timing.Running}} working{{end}}"{{if live .Job.State}} hx-get="/fragments/jobs/{{.Job.ID}}{{if not .Card.Poster}}?poster=none{{end}}" hx-trigger="every 2s" hx-swap="outerHTML"{{end}}>
+  <p class="hero-state"><span class="dot" aria-hidden="true"></span>{{doing .Job}}</p>
   {{with .Set}}
   <div class="set">
     <p class="field">The movie's discs</p>
     <ol class="set-parts">{{range .}}<li>Part {{.Number}}: {{with .Job}}<a href="/jobs/{{.ID}}">job {{.ID}}</a> · {{doing .}}{{else}}<span class="muted">not ripped yet</span>{{end}}</li>
     {{end}}</ol>
   </div>
+  {{end}}
+  {{if copying .Job.State}}
+  {{template "progress" .Job.Progress}}
+  <p class="hero-time"><span>{{if .Card.Timing.Running}}{{elapsed .Card.Timing.Elapsed}} in{{else}}starting{{end}}</span><span>{{if .Card.Timing.LeftKnown}}{{left .Card.Timing.Left}} left{{else}}estimating time left{{end}}</span></p>
+  {{else if .Card.Timing.Running}}
+  {{with .Card.Scan}}{{template "progress" .Done}}{{end}}
+  <p class="hero-time"><span>{{elapsed .Card.Timing.Elapsed}} so far</span>{{with .Card.Scan}}{{with .Step}}<span>MakeMKV: {{.}}</span>{{end}}{{end}}</p>
   {{end}}
   {{if .Steps}}
   <ol class="steps{{if .Card.Timing.Running}} working{{end}}">
@@ -53,10 +80,7 @@
   </ol>
   {{end}}
   {{if copying .Job.State}}
-  {{template "progress" .Job.Progress}}
   <dl class="stats">
-    <div><dt>Elapsed</dt><dd>{{if .Card.Timing.Running}}{{elapsed .Card.Timing.Elapsed}}{{else}}–{{end}}</dd></div>
-    <div><dt>Left</dt><dd>{{if .Card.Timing.LeftKnown}}{{left .Card.Timing.Left}}{{else}}estimating{{end}}</dd></div>
     {{with .Card.Live}}
     <div><dt>Reading</dt><dd>{{if .ReadKnown}}{{rate .ReadRate}}{{else}}–{{end}}</dd></div>
     <div><dt>Writing</dt><dd>{{rate .WriteRate}}</dd></div>
@@ -66,9 +90,6 @@
     <div><dt>Speed</dt><dd class="muted">measuring</dd></div>
     {{end}}
   </dl>
-  {{else if .Card.Timing.Running}}
-  {{with .Card.Scan}}{{template "progress" .Done}}{{with .Step}}<p class="small">MakeMKV: {{.}}</p>{{end}}{{end}}
-  <p class="muted small">{{elapsed .Card.Timing.Elapsed}} so far</p>
   {{end}}
   {{if failed .Job.State}}{{with explain .Job}}
   <div class="failure">
@@ -103,7 +124,7 @@
     <form method="post" action="/jobs/{{.Job.ID}}/cancel"><button type="submit" class="danger"{{if .Job.Part}} title="Cancels every disc of the set and deletes their files"{{end}}>{{if .Job.Part}}Cancel the set{{else}}Cancel job{{end}}</button></form>
     {{end}}
   </div>
-</section>
+</div>
 {{end}}
 
 {{define "titles"}}

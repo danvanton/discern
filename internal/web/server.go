@@ -551,13 +551,19 @@ func (s *server) jobFragment(w http.ResponseWriter, r *http.Request) {
 	// Once the job stops moving (it waits for the user, or ended), reload the
 	// whole page: it then shows the approve form or the result, and stops
 	// polling.
-	if !j.State.Active() || j.State == jobs.NeedsYou {
-		w.Header().Set("HX-Refresh", "true")
-	}
+	refresh := !j.State.Active() || j.State == jobs.NeedsYou
 	d, err := s.jobView(r.Context(), j)
 	if err != nil {
 		s.fail(w, err)
 		return
+	}
+	// The poster sits outside this fragment: a page drawn before it was
+	// fetched reloads once, to show it.
+	if r.URL.Query().Get("poster") == "none" && d.Card.Poster {
+		refresh = true
+	}
+	if refresh {
+		w.Header().Set("HX-Refresh", "true")
 	}
 	s.render(w, http.StatusOK, "job.html", "status", d)
 }

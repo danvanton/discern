@@ -451,8 +451,8 @@ func TestRippingPageShowsTimeAndSpeeds(t *testing.T) {
 	for _, want := range []string{
 		`<li class="done"><span>Read the disc</span> <span class="muted small">3 min</span>`, // the scan, not the wait
 		`<li class="now"><span>Rip</span>`, `<li class="next"><span>Check the rip</span>`,
-		"<dt>Elapsed</dt><dd>18:0",           // to the second (D85): 18:00 or 18:01
-		"<dt>Left</dt><dd>about 25 min</dd>", // 18 min for 42%: 25 more for 58%
+		"<span>18:0",                     // to the second (D85): 18:00 or 18:01
+		"<span>about 25 min left</span>", // 18 min for 42%: 25 more for 58%
 		"<dt>Reading</dt><dd>27 MB/s</dd>", "<dt>Writing</dt><dd>26 MB/s</dd>",
 		`<dd class="verdict healthy">healthy</dd>`,
 	} {
@@ -601,8 +601,11 @@ func TestPosters(t *testing.T) {
 	if _, body := get(t, srv, "/"); !strings.Contains(body, `<img class="hero-art" id="art-1-603" hx-preserve="true" src="/posters/603"`) {
 		t.Error("the dashboard doesn't show The Matrix's poster across the page")
 	}
-	if _, body := get(t, srv, "/jobs/2"); !strings.Contains(body, `<div class="poster none" aria-hidden="true">S</div>`) {
-		t.Error("a job without a poster should show its name's first letter")
+	if _, body := get(t, srv, "/jobs/2"); !strings.Contains(body, `<div class="hero-disc"><svg class="disc"`) || !strings.Contains(body, `<p class="disc-label">SAMPLE</p>`) {
+		t.Error("a job without a poster should show the drawn disc with its label (D93)")
+	}
+	if _, body := get(t, srv, "/jobs/2"); strings.Contains(body, "hero-art") {
+		t.Error("a job without a poster shows one")
 	}
 	resp, body := get(t, srv, "/posters/603")
 	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/png" ||
@@ -1502,5 +1505,63 @@ func TestDashboardShowsAJoiningSet(t *testing.T) {
 	}
 	if strings.Contains(body, `href="/jobs/7"`) {
 		t.Error("a part waiting for its set is not copying: it shouldn't be shown like a drive")
+	}
+}
+
+// A job's page takes the dashboard's poster, shorter, with what it is doing
+// over it (decision D93); the review page keeps its own layout for now.
+func TestJobPageHasThePoster(t *testing.T) {
+	b := newBackend()
+	b.jobs[4].Movie = &jobs.Movie{TMDbID: 603, Title: "The Matrix", Year: 1999}
+	b.posters = map[int]string{603: "/nowhere/603.w780.jpg"}
+	srv := newServer(t, b)
+
+	_, body := get(t, srv, "/jobs/4")
+	for _, want := range []string{
+		`<body class="job">`, `<section class="hero job-hero">`, `<img class="hero-art" src="/posters/603" alt="">`,
+		`<div id="status" class="status ok">`, `<h1 class="hero-title">The Matrix</h1>`, `1999 · Drive <span title="/dev/sr0">sr0</span>`,
+		`<li class="done"><span>Import to Radarr</span>`, `<a href="/" class="button">← All jobs</a>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("a done job's page is missing %q", want)
+		}
+	}
+	if _, body := get(t, srv, "/jobs/3"); !strings.Contains(body, `class="status bad"`) || !strings.Contains(body, `<li class="failed">`) {
+		t.Error("a failed job's page should be marked bad, with its failed step")
+	}
+	_, body = get(t, srv, "/jobs/1")
+	if !strings.Contains(body, `<body class="">`) || strings.Contains(body, "job-hero") || !strings.Contains(body, `<header class="job-head">`) {
+		t.Error("the review page should keep its own layout")
+	}
+}
+
+// While a job moves, only #status refreshes: the title stays put, and a page
+// drawn before the poster was fetched reloads once it is there.
+func TestJobPageReloadsForItsPoster(t *testing.T) {
+	b := newBackend()
+	b.jobs[2].Movie = &jobs.Movie{TMDbID: 603, Title: "The Matrix", Year: 1999}
+	srv := newServer(t, b)
+
+	_, body := get(t, srv, "/jobs/2")
+	if !strings.Contains(body, `hx-get="/fragments/jobs/2?poster=none"`) {
+		t.Error("a page drawn without a poster doesn't ask for it")
+	}
+	resp, body := get(t, srv, "/fragments/jobs/2?poster=none")
+	if strings.Contains(body, "hero-title") {
+		t.Error("the title is inside the 2-second refresh")
+	}
+	if resp.Header.Get("HX-Refresh") != "" {
+		t.Error("the page reloads with no poster to show")
+	}
+
+	b.posters = map[int]string{603: "/nowhere/603.w780.jpg"}
+	if resp, _ := get(t, srv, "/fragments/jobs/2?poster=none"); resp.Header.Get("HX-Refresh") != "true" {
+		t.Error("the page doesn't reload when the poster arrives")
+	}
+	if resp, _ := get(t, srv, "/fragments/jobs/2"); resp.Header.Get("HX-Refresh") != "" {
+		t.Error("a page that has its poster reloads anyway")
+	}
+	if _, body := get(t, srv, "/jobs/2"); strings.Contains(body, "poster=none") {
+		t.Error("a page with its poster still asks for it")
 	}
 }
