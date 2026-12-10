@@ -1,30 +1,34 @@
 {{define "title"}}Settings · Discern{{end}}
 
+{{/* Settings as rows, like the review sheet in dark (decision D95):
+     section names, a divider under each choice, languages as toggles. */}}
+{{define "page"}}settings-page{{end}}
+
 {{define "content"}}
 <p><a href="/" class="button">← All jobs</a></p>
-<h1>Settings</h1>
+<h1 class="page-title">Settings</h1>
 {{if .Error}}<p class="alert" role="alert">{{.Error}}</p>{{end}}
-{{if .Ignored}}<p class="saved" role="status">Saved. MakeMKV's default selection is on, so the ticked languages were not saved. Choose "Only the languages chosen below" to use them.</p>
+{{if .Ignored}}<p class="saved" role="status">Saved. MakeMKV's default selection is on, so the chosen languages were not saved. Choose "Only the languages chosen below" to use them.</p>
 {{else if .Saved}}<p class="saved" role="status">Saved. Auto-import changes apply from the next disc, language changes from the next rip.</p>{{end}}
 
-<form method="post" action="/settings" class="panel settings">
+<form method="post" action="/settings" class="settings">
   <h2>Auto-import</h2>
   <fieldset>
     <legend>When Discern is sure of a disc</legend>
-    <p><label><input type="radio" name="auto_import" value="off" {{if eq (print .Settings.AutoImport) "off"}}checked{{end}}> Ask me about every disc</label></p>
-    <p><label><input type="radio" name="auto_import" value="trial" {{if eq (print .Settings.AutoImport) "trial"}}checked{{end}}> Ask me, and record what Discern would have done</label></p>
-    <p><label><input type="radio" name="auto_import" value="on" {{if eq (print .Settings.AutoImport) "on"}}checked{{end}}> Rip and import it without asking</label></p>
+    <p class="choice"><label><input type="radio" name="auto_import" value="off" {{if eq (print .Settings.AutoImport) "off"}}checked{{end}}> Ask me about every disc</label></p>
+    <p class="choice"><label><input type="radio" name="auto_import" value="trial" {{if eq (print .Settings.AutoImport) "trial"}}checked{{end}}> Ask me, and record what Discern would have done</label></p>
+    <p class="choice"><label><input type="radio" name="auto_import" value="on" {{if eq (print .Settings.AutoImport) "on"}}checked{{end}}> Rip and import it without asking</label></p>
   </fieldset>
   <p class="muted small">Discern is sure only of a disc TheDiscDB knows, whose own name finds the same movie, with nothing in doubt, and that Radarr doesn't have yet. Every other disc waits for you. Try the second choice first: the dashboard then shows how often you chose what Discern would have.</p>
 
   <h2>When a disc is done</h2>
-  <p><label><input type="checkbox" name="eject" value="on" {{if .Settings.Eject}}checked{{end}}> Open the tray</label></p>
+  <p class="choice"><label><input type="checkbox" name="eject" value="on" {{if .Settings.Eject}}checked{{end}}> Open the tray</label></p>
 
   <h2>Tracks to keep</h2>
   <fieldset>
     <legend>Languages</legend>
-    <p><label><input type="radio" name="languages" value="default" {{if not .Settings.Languages}}checked{{end}}> MakeMKV's default selection</label></p>
-    <p><label><input type="radio" name="languages" value="chosen" id="languages-chosen" {{if .Settings.Languages}}checked{{end}}> Only the languages chosen below</label></p>
+    <p class="choice"><label><input type="radio" name="languages" value="default" {{if not .Settings.Languages}}checked{{end}}> MakeMKV's default selection</label></p>
+    <p class="choice"><label><input type="radio" name="languages" value="chosen" id="languages-chosen" {{if .Settings.Languages}}checked{{end}}> Only the languages chosen below</label></p>
   </fieldset>
 
   <fieldset class="chosen-only" data-enabled-by="languages-chosen">
@@ -34,10 +38,10 @@
       {{range .Choices}}<label><input type="checkbox" name="audio" value="{{.Code}}" {{if has $.Audio .Code}}checked{{end}}> {{.Name}}</label>
       {{end}}
     </div>
-    <p>
+    <p class="choice select">
       <label for="first-audio">Preferred audio language</label>
       <select id="first-audio" name="first_audio">
-        <option value="">The first one ticked above</option>
+        <option value="">The first one chosen above</option>
         {{range .Choices}}<option value="{{.Code}}" {{if eq $.FirstAudio .Code}}selected{{end}}>{{.Name}}</option>
         {{end}}
       </select>
@@ -51,11 +55,11 @@
       {{range .Choices}}<label><input type="checkbox" name="subtitles" value="{{.Code}}" {{if has $.Subtitles .Code}}checked{{end}}> {{.Name}}</label>
       {{end}}
     </div>
-    <p><label><input type="checkbox" name="forced_only" value="on" {{if .ForcedOnly}}checked{{end}}> Forced subtitles only</label></p>
+    <p class="choice"><label><input type="checkbox" name="forced_only" value="on" {{if .ForcedOnly}}checked{{end}}> Forced subtitles only</label></p>
     <p class="muted small">Choose no language to keep no subtitles.</p>
   </fieldset>
 
-  <p><label><input type="checkbox" name="commentary" value="on" {{if .Commentary}}checked{{end}}> Keep commentary tracks</label></p>
+  <p class="choice"><label><input type="checkbox" name="commentary" value="on" {{if .Commentary}}checked{{end}}> Keep commentary tracks</label></p>
   </fieldset>
 
   <button type="submit" class="primary">Save</button>

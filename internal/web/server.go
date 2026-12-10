@@ -128,7 +128,8 @@ func New(b Backend, opt Options) (http.Handler, error) {
 		}
 		s.pages[page] = t
 	}
-	login, err := template.New("").ParseFS(templateFS, "templates/login.html")
+	// The login page draws the disc from the fragments; it has no layout.
+	login, err := template.New("").Funcs(funcs).ParseFS(templateFS, "templates/fragments.html", "templates/login.html")
 	if err != nil {
 		return nil, err
 	}

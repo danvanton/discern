@@ -1169,8 +1169,8 @@ func TestSettingsPage(t *testing.T) {
 	if loc := resp.Header.Get("Location"); resp.StatusCode != 303 || loc != "/settings?saved=ignored" || b.settings.Languages != nil {
 		t.Errorf("default with ticked languages: %d to %q, saved %+v", resp.StatusCode, loc, b.settings.Languages)
 	}
-	if _, body := do(t, srv, "GET", "/settings?saved=ignored", nil, true, nil); !strings.Contains(body, "the ticked languages were not saved") {
-		t.Error("the page doesn't say the ticked languages were ignored")
+	if _, body := do(t, srv, "GET", "/settings?saved=ignored", nil, true, nil); !strings.Contains(body, "the chosen languages were not saved") {
+		t.Error("the page doesn't say the chosen languages were ignored")
 	}
 	form = url.Values{"languages": {"default"}}
 	if resp, _ = do(t, srv, "POST", "/settings", form, true, same); resp.Header.Get("Location") != "/settings?saved=1" {
@@ -1601,5 +1601,28 @@ func TestReviewSheetPutsTheDecisionFirst(t *testing.T) {
 	_, body = get(t, srv, "/jobs/1")
 	if find, rip := strings.Index(body, "Find the movie"), strings.Index(body, "Rip and import"); find < 0 || find > rip {
 		t.Error("an unknown movie should be asked for before the Rip button")
+	}
+}
+
+// Settings and the login page take the poster pages' look (decision D95):
+// Settings as rows with language toggles, the login page with the drawn
+// disc and the name, and nothing of the library.
+func TestSettingsAndLoginLook(t *testing.T) {
+	srv := newServer(t, newBackend())
+	_, body := get(t, srv, "/settings")
+	for _, want := range []string{
+		`<body class="settings-page">`, `<h1 class="page-title">Settings</h1>`, `<form method="post" action="/settings" class="settings">`,
+		`<p class="choice"><label><input type="checkbox" name="eject" value="on"`, `<p class="choice select">`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("settings page is missing %q", want)
+		}
+	}
+	resp, body := do(t, srv, "GET", "/login", nil, false, nil)
+	if resp.StatusCode != 200 || !strings.Contains(body, `<div class="login-disc"><svg class="disc"`) || !strings.Contains(body, `<h1 class="page-title">Discern</h1>`) {
+		t.Errorf("login page: %d; want the drawn disc and the name", resp.StatusCode)
+	}
+	if strings.Contains(body, "/posters/") || strings.Contains(body, `class="arc"`) {
+		t.Error("the login page shows a poster or a scan's progress")
 	}
 }

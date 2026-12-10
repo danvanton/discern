@@ -7,9 +7,12 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+  {{/* The drawn disc and the name (decision D95): posters sit behind the
+       login, so the page shows nothing of the library. */}}
   <main>
-    <form method="post" action="/login" class="panel login">
-      <h1>Discern</h1>
+    <form method="post" action="/login" class="login">
+      <div class="login-disc">{{template "disc"}}</div>
+      <h1 class="page-title">Discern</h1>
       {{if .Error}}<p class="alert" role="alert">{{.Error}}</p>{{end}}
       <input type="hidden" name="next" value="{{.Next}}">
       <label for="username">Username</label>
