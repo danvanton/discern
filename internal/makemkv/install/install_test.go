@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -200,6 +201,46 @@ func TestEnsureRejectsUnsupportedArch(t *testing.T) {
 	if hits.Load() != 0 {
 		t.Error("downloaded for an unsupported CPU")
 	}
+}
+
+// MakeMKV moves a release to download/old/ once a newer one is out: the
+// pinned release is found there, still checked against its SHA-256. Only a
+// 404 sends the installer there; another error is reported as it is.
+func TestEnsureFindsAMovedRelease(t *testing.T) {
+	tb := makeTarball(t, binFiles())
+	name := "/makemkv-bin-" + testVersion + ".tar.gz"
+	status := http.StatusNotFound
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Path)
+		if r.URL.Path != "/old"+name {
+			w.WriteHeader(status)
+			return
+		}
+		w.Write(tb)
+	}))
+	t.Cleanup(srv.Close)
+	in := &Installer{Dir: t.TempDir(), Release: Release{Version: testVersion, BinSHA256: sum(tb)},
+		AcceptEULA: true, Arch: "arm64", BaseURL: srv.URL + "/"}
+	if _, err := in.Ensure(context.Background()); err != nil {
+		t.Fatalf("a release moved to old/: %v", err)
+	}
+	if want := []string{name, "/old" + name}; !slices.Equal(asked, want) {
+		t.Errorf("asked for %v; want %v", asked, want)
+	}
+
+	status, asked = http.StatusInternalServerError, nil
+	in.Dir = t.TempDir()
+	if _, err := in.Ensure(context.Background()); err == nil || !strings.Contains(err.Error(), "HTTP 500") || len(asked) != 1 {
+		t.Errorf("a server error: err = %v after %v; want HTTP 500 without trying old/", err, asked)
+	}
+
+	status = http.StatusNotFound
+	in.Dir, in.Release.BinSHA256 = t.TempDir(), sum([]byte("another file"))
+	if _, err := in.Ensure(context.Background()); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Errorf("a moved file with the wrong checksum: err = %v; want a SHA-256 error", err)
+	}
+	assertNotInstalled(t, in)
 }
 
 func TestEnsureFailsOnHTTPErrorAndTooLarge(t *testing.T) {
