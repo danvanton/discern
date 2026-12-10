@@ -282,8 +282,6 @@ a.card:hover { border-color: var(--accent); }
 }
 
 /* The job page */
-.job-head { display: flex; gap: 1rem; align-items: flex-start; margin: 0.5rem 0 1rem; }
-.job-head .poster { width: 104px; height: 156px; }
 
 .steps { list-style: none; padding: 0; margin: 0.5rem 0 0.75rem; }
 .steps li { padding: 0.2rem 0 0.2rem 1.6rem; position: relative; }
@@ -398,7 +396,6 @@ form.panel button.primary { margin-top: 1rem; }
   main { padding: 1rem; }
   .drives { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
   .stats { grid-template-columns: repeat(5, auto); justify-content: start; }
-  .job-head .poster { width: 128px; height: 192px; }
 }
 
 /* Settings page */
@@ -422,8 +419,6 @@ p.saved { border-left: 3px solid var(--good, var(--accent)); padding-left: 0.6re
   position: absolute; width: 1px; height: 1px; overflow: hidden;
   clip-path: inset(50%); white-space: nowrap;
 }
-.review h2 { margin-top: 1.25rem; }
-.review h2:first-of-type { margin-top: 0; }
 /* A title is one big tap target: the whole row is its label. */
 .title-row {
   display: grid;
@@ -515,4 +510,97 @@ details.search > summary, details.by-id > summary { cursor: pointer; color: var(
   .job-hero::after { height: auto; bottom: 0; }
   .job-hero .back { top: 4rem; left: 3.5rem; }
   .job .rows { margin: 0 3.5rem 3rem; }
+}
+
+/* The review page (decisions D90, D94): the poster, blurred, behind a
+   light sheet that holds the decision; at the bottom of a phone, on the
+   right of a wide screen. The sheet re-sets the colour tokens, so every
+   control inside it takes the light colours without rules of its own. */
+.review-page {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  overflow: clip; /* hidden can still be scrolled by focus, by the blur's overhang */
+  min-height: 100vh; min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  padding-top: 3.6rem;
+}
+.review-blur {
+  position: absolute;
+  inset: -60px;
+  width: calc(100% + 120px);
+  height: calc(100% + 120px);
+  object-fit: cover;
+  filter: blur(30px) brightness(0.5);
+  z-index: -1;
+}
+.review-page .back { margin: 0; padding: 0 1.25rem; }
+.review-page .back .button { background: rgba(8, 9, 12, 0.35); border-color: rgba(255, 255, 255, 0.22); }
+.review-page > .alert { margin: 0 1.25rem 1rem; }
+.review-head { display: flex; gap: 1rem; align-items: flex-end; padding: 1.25rem 1.25rem 1.5rem; }
+.review-head .poster { width: 96px; height: 144px; }
+.review-head .hero-title { font-size: clamp(1.9rem, 8vw, 3rem); margin: 0 0 0.3rem; }
+.review-head .hero-line { margin: 0; }
+.sheet {
+  --text: #14171d;
+  --muted: #545b67;
+  --line: #dfe2e7;
+  --panel: #eceef1;
+  --accent: #2f5bb7;
+  --ok: #17733d;
+  --bad: #b3261e;
+  --ask: #8a5300;
+  --off: #6b7280;
+  --busy: #14171d;
+  color-scheme: light;
+  background: #f7f7f8;
+  color: var(--text);
+  border-radius: 24px 24px 0 0;
+  padding: 0.6rem 1.25rem 2rem;
+  margin-top: auto;
+}
+.sheet::before { content: ""; display: block; width: 40px; height: 4px; border-radius: 2px; background: #c9ccd2; margin: 0 auto 1rem; }
+.sheet a { color: var(--accent); }
+.sheet .results a { color: inherit; } /* plain rows, blue on hover */
+.sheet .decision { margin: 0 0 0.75rem; }
+.sheet .title-row.chosen { background: var(--panel); border-radius: 12px; border-bottom: 0; }
+.sheet .title-len { font: 600 1.4rem/1.1 var(--title); }
+.sheet button.primary { display: block; width: 100%; min-height: 3rem; margin: 1rem 0; background: #14171d; border-color: #14171d; color: #fff; }
+.sheet button.primary:hover { background: #2a2f38; border-color: #2a2f38; }
+.sheet details.row { margin: 0; padding: 0.85rem 0; border-top: 1px solid var(--line); }
+.sheet details.row > summary, .sheet details.search > summary { display: flex; gap: 0.25rem 1rem; font-weight: 400; padding: 0; list-style: none; }
+.sheet details.row > summary::-webkit-details-marker, .sheet details.search > summary::-webkit-details-marker { display: none; }
+.sheet details.row > summary::after, .sheet details.search > summary::after { content: "›"; margin-left: auto; color: var(--muted); transition: transform 0.15s; }
+.sheet details > summary:has(> .row-value)::after { margin-left: 0; } /* the value takes the free space */
+.sheet details.row[open] > summary::after, .sheet details.search[open] > summary::after { transform: rotate(90deg); }
+.row-value { margin-left: auto; color: var(--muted); text-align: right; }
+.sheet .row-button {
+  display: block; width: 100%; min-height: 0; margin: 0; padding: 0.85rem 0;
+  text-align: left; background: none; border: 0; border-top: 1px solid var(--line); border-radius: 0;
+  color: var(--accent);
+}
+.sheet .row-button.danger { color: var(--bad); }
+.sheet .movie { padding: 0.85rem 0 0; border-top: 1px solid var(--line); }
+.sheet > .movie:first-child { border-top: 0; padding: 0 0 0.25rem; margin-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.sheet .kv { display: flex; justify-content: space-between; gap: 1rem; margin: 0; }
+.sheet .kv > span:first-child { color: var(--muted); }
+.sheet details.search { margin: 0.5rem 0 0.85rem; }
+
+@media (min-width: 900px) {
+  .review-page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(22rem, 30rem);
+    grid-auto-rows: min-content;
+    column-gap: 3rem;
+    padding: 5rem 3.5rem 3rem;
+  }
+  .review-page > * { grid-column: 1; }
+  .review-page .back { padding: 0; }
+  .review-page > .alert { margin: 0; }
+  .review-head { flex-direction: column; align-items: flex-start; padding: 2rem 0; }
+  .review-head .poster { width: 200px; height: 300px; }
+  .review-head .hero-title { font-size: clamp(2.6rem, 4.5vw, 4rem); }
+  .review-page > .sheet { grid-column: 2; grid-row: 1 / span 4; align-self: start; border-radius: 20px; padding: 1.5rem; margin: 0; }
+  .sheet::before { content: none; }
 }

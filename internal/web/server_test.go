@@ -739,6 +739,7 @@ func TestApprove(t *testing.T) {
 // saved by searching or picking.
 func TestReviewMovieSearch(t *testing.T) {
 	b := newBackend()
+	b.posters = map[int]string{603: "/nowhere/603.w780.jpg"} // the job's own movie
 	srv := newServer(t, b)
 	_, body := get(t, srv, "/jobs/1?q=+spider+")
 	if b.searched != "spider" {
@@ -761,10 +762,14 @@ func TestReviewMovieSearch(t *testing.T) {
 	for _, want := range []string{
 		"Spider-Man 3", "Chosen here: it is saved when you rip.", "Keep The Matrix (1999)",
 		`<input type="hidden" name="tmdb_id" value="559">`,
+		`<h1 class="hero-title">Spider-Man 3</h1>`, // the header shows the pick (D94)
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the picked movie: page is missing %q", want)
 		}
+	}
+	if strings.Contains(body, `class="review-blur" src="/posters/603"`) {
+		t.Error("the old movie's poster stays behind the picked one")
 	}
 
 	if _, body := get(t, srv, "/jobs/1?q=broken"); !strings.Contains(body, "The search failed: radarr is down") {
@@ -827,7 +832,7 @@ func TestReviewShowsTheDiscsSavedLanguages(t *testing.T) {
 	b := newBackend()
 	b.jobs[1].Languages = &lang.Choice{Audio: []string{"eng"}, Commentary: true}
 	_, body := get(t, newServer(t, b), "/jobs/1")
-	if !strings.Contains(body, `<details class="group disc-langs" open>`) || !strings.Contains(body, `id="disc-langs" checked`) ||
+	if !strings.Contains(body, `<details class="group row disc-langs" open>`) || !strings.Contains(body, `id="disc-langs" checked`) ||
 		!strings.Contains(body, `name="disc_commentary" value="on" checked`) {
 		t.Error("the disc's saved languages aren't shown")
 	}
@@ -863,7 +868,7 @@ func TestReviewDiscLanguages(t *testing.T) {
 	srv := newServer(t, b)
 	_, body := get(t, srv, "/jobs/1")
 	for _, want := range []string{
-		"Audio English · Subtitles English, forced only", "Change for this disc",
+		`<span class="row-value">Audio English · Subtitles English, forced only</span>`, "Choose languages for this disc",
 		`<fieldset class="disc-only" data-enabled-by="disc-langs">`, `<script src="/static/toggle.js" defer></script>`,
 		`name="disc_audio" value="eng" checked`, // the title's own English, ticked as Settings have it
 	} {
@@ -1308,7 +1313,7 @@ func TestReviewSuggestsAPart(t *testing.T) {
 		Movie: &jobs.Movie{TMDbID: 414419, Title: "Kill Bill: The Whole Bloody Affair", Year: 2011, Runtime: 247}}
 	srv := newServer(t, b)
 	_, body := get(t, srv, "/jobs/5")
-	for _, want := range []string{`name="is_part" value="on" id="is-part" checked`, `name="part" min="1" max="9" value="1"`, `name="parts" min="2" max="9" value="2"`, "Discern thinks so", "1:52:43 of the film"} {
+	for _, want := range []string{`name="is_part" value="on" id="is-part" checked`, `name="part" min="1" max="9" value="1"`, `name="parts" min="2" max="9" value="2"`, `<span class="row-value">part 1 of 2</span>`, "Discern thinks so", "1:52:43 of the film"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the review page lacks %q", want)
 		}
@@ -1340,7 +1345,7 @@ func TestReviewSuggestsAPart(t *testing.T) {
 	if _, body := get(t, srv, "/jobs/6?tmdb=12444"); strings.Contains(body, `id="is-part" checked`) {
 		t.Error("the picked film's runtime didn't count")
 	}
-	if _, body := get(t, srv, "/jobs/1"); strings.Contains(body, `id="is-part" checked`) {
+	if _, body := get(t, srv, "/jobs/1"); strings.Contains(body, `id="is-part" checked`) || !strings.Contains(body, `<span class="row-value">no</span>`) {
 		t.Error("a whole movie's disc is suggested as a part")
 	}
 
@@ -1530,8 +1535,9 @@ func TestJobPageHasThePoster(t *testing.T) {
 		t.Error("a failed job's page should be marked bad, with its failed step")
 	}
 	_, body = get(t, srv, "/jobs/1")
-	if !strings.Contains(body, `<body class="">`) || strings.Contains(body, "job-hero") || !strings.Contains(body, `<header class="job-head">`) {
-		t.Error("the review page should keep its own layout")
+	if !strings.Contains(body, `<body class="job">`) || strings.Contains(body, "job-hero") || !strings.Contains(body, `<section class="review-page">`) ||
+		!strings.Contains(body, `<div class="sheet">`) {
+		t.Error("the review page should be a sheet over the poster (D94)")
 	}
 }
 
@@ -1563,5 +1569,37 @@ func TestJobPageReloadsForItsPoster(t *testing.T) {
 	}
 	if _, body := get(t, srv, "/jobs/2"); strings.Contains(body, "poster=none") {
 		t.Error("a page with its poster still asks for it")
+	}
+}
+
+// The review sheet puts the decision first (decision D94): what Discern
+// suggests, the chosen title and Rip, then the rows; the movie comes after
+// them, or first while it is unknown.
+func TestReviewSheetPutsTheDecisionFirst(t *testing.T) {
+	b := newBackend()
+	srv := newServer(t, b)
+	_, body := get(t, srv, "/jobs/1")
+	order := []string{`<div class="sheet">`, "Suggested because", `name="title" value="0"`, "Rip and import",
+		`<span class="row-value">`, "Wrong movie? Search", "Cancel job"}
+	at := 0
+	for _, want := range order {
+		i := strings.Index(body[at:], want)
+		if i < 0 {
+			t.Fatalf("the sheet lacks %q after %q", want, body[:at][max(0, at-60):])
+		}
+		at += i
+	}
+	if strings.Contains(body, "review-blur") {
+		t.Error("a blurred poster without a poster")
+	}
+	b.posters = map[int]string{603: "/nowhere/603.w780.jpg"}
+	if _, body := get(t, srv, "/jobs/1"); !strings.Contains(body, `<img class="review-blur" src="/posters/603" alt="">`) {
+		t.Error("the review page doesn't blur the poster behind the sheet")
+	}
+
+	b.jobs[1].Movie = nil
+	_, body = get(t, srv, "/jobs/1")
+	if find, rip := strings.Index(body, "Find the movie"), strings.Index(body, "Rip and import"); find < 0 || find > rip {
+		t.Error("an unknown movie should be asked for before the Rip button")
 	}
 }

@@ -4,21 +4,27 @@
      film's poster across the top, or a drawn disc until there is one,
      with what the job is doing over its dark part, then the disc and the
      history as quiet rows. The review page keeps its own layout for now. */}}
-{{define "page"}}{{if not (waiting .Job.State)}}job{{end}}{{end}}
+{{define "page"}}job{{end}}
 
 {{define "content"}}
 {{if waiting .Job.State}}
-<p><a href="/" class="button">← All jobs</a></p>
-<header class="job-head">
-  {{template "poster" .Card}}
-  <div>
-    <h1>{{name .Job}}</h1>
-    <p class="muted">{{with .Job.Movie}}{{if .Year}}{{.Year}} · {{end}}{{end}}{{with .Card.Quality}}{{.}} · {{end}}drive {{.Job.Drive}}</p>
-    <p class="muted small">Started {{when .Job.CreatedAt}}</p>
-  </div>
-</header>
-{{if .Error}}<p class="alert" role="alert">{{.Error}}</p>{{end}}
-{{template "review" .}}
+<section class="review-page">
+  {{/* A movie picked on this page (?tmdb=) shows here at once, though it
+       is saved only when the rip is approved. */}}
+  {{with .Review.Pick}}{{if .Poster}}<img class="review-blur" src="/posters/{{.TMDbID}}" alt="">{{end}}
+  {{else}}{{if .Card.Poster}}<img class="review-blur" src="/posters/{{.Job.Movie.TMDbID}}" alt="">{{end}}{{end}}
+  <p class="back"><a href="/" class="button">← All jobs</a></p>
+  <header class="review-head">
+    {{with .Review.Pick}}{{if .Poster}}<img class="poster" src="/posters/{{.TMDbID}}" alt="" width="780" height="1170">{{else}}<div class="poster none" aria-hidden="true"></div>{{end}}
+    {{else}}{{template "poster" .Card}}{{end}}
+    <div>
+      <h1 class="hero-title">{{with .Review.Pick}}{{.Title}}{{else}}{{name .Job}}{{end}}</h1>
+      <p class="hero-line">{{with .Review.Pick}}{{if .Year}}{{.Year}} · {{end}}{{else}}{{with .Job.Movie}}{{if .Year}}{{.Year}} · {{end}}{{end}}{{end}}{{with .Card.Quality}}{{.}} · {{end}}Drive <span title="{{.Job.Drive}}">{{driveName .Job.Drive}}</span></p>
+    </div>
+  </header>
+  {{if .Error}}<p class="alert" role="alert">{{.Error}}</p>{{end}}
+  {{template "review" .}}
+</section>
 {{else}}
 <section class="hero job-hero">
   {{if .Card.Poster}}<img class="hero-art" src="/posters/{{.Job.Movie.TMDbID}}" alt="">
@@ -150,14 +156,108 @@
 </div>
 {{end}}
 
-{{/* The review page (decisions D32-D34). The movie search is a form of its
-     own, outside the approve form: forms can't be nested. Choosing a result
-     only changes the address (?tmdb=); nothing is saved until the rip is
-     approved. */}}
+{{/* The review page (decisions D32-D34): the decision is a light sheet
+     over the blurred poster, at the bottom of a phone and on the right of
+     a wide screen (D90, D94). The warnings, the chosen titles and Rip come
+     first; the rest are rows that unfold, each showing its current value.
+     The movie search is a form of its own, outside the approve form: forms
+     can't be nested. It comes first while the movie is unknown or being
+     changed, else after the rows. Choosing a result only changes the
+     address (?tmdb=); nothing is saved until the rip is approved. */}}
 {{define "review"}}
+{{$id := .Job.ID}}{{$rv := .Review}}{{$movieFirst := or $rv.Pick $rv.Search (not .Job.Movie)}}
+<div class="sheet">
+{{if $movieFirst}}{{template "movie" .}}{{end}}
+{{if eq (print .Job.Strategy) "backup"}}
+<p class="alert" role="alert">Backup + remux couldn't start: {{.Job.Note}}. Free some space in staging and choose it again, or rip directly.</p>
+{{end}}
+<form method="post" action="/jobs/{{$id}}/approve" class="review">
+  <input type="hidden" name="tmdb_id" value="{{if $rv.Movie}}{{$rv.Movie}}{{end}}">
+  <h2 class="visually-hidden">Titles to rip</h2>
+  {{with $rv.Decision}}
+  <div class="decision">
+    <p class="small"><span class="badge {{.Class}}">{{.Badge}}</span>{{with .Summary}} {{sentence .}}{{end}}</p>
+    {{with .Holds}}<ul class="holds">{{range .}}<li>{{sentence .}}</li>{{end}}</ul>{{end}}
+    {{with .Auto}}<p class="small">{{.}}</p>{{end}}
+  </div>
+  {{else}}{{if and .Job.Note (ne (print .Job.Strategy) "backup")}}<p class="muted small">Suggested because {{.Job.Note}}.</p>{{end}}{{end}}
+  {{range $rv.Groups.Main}}{{template "titlerow" .}}{{else}}<p class="muted small">No title is chosen yet: tick the movie under the other titles.</p>{{end}}
+
+  {{if eq (print .Job.Strategy) "backup"}}<button type="submit" name="strategy" value="direct" class="primary">Rip directly</button>
+  {{else}}<button type="submit" class="primary">Rip and import</button>{{end}}
+
+  {{with $rv.Groups.Cuts}}
+  <details class="group row" open><summary>Possible other cuts <span class="row-value">{{len .}}</span></summary>
+    <p class="muted small">Nearly as long as the title above: perhaps another cut of the movie.</p>
+    {{range .}}{{template "titlerow" .}}{{end}}
+  </details>
+  {{end}}
+  {{with $rv.Groups.Extras}}
+  <details class="group row"><summary>Extras <span class="row-value">{{len .}}</span></summary>{{range .}}{{template "titlerow" .}}{{end}}</details>
+  {{end}}
+  {{with $rv.Groups.Clips}}
+  <details class="group row"><summary>Short clips, under 2 minutes <span class="row-value">{{len .}}</span></summary>{{range .}}{{template "titlerow" .}}{{end}}</details>
+  {{end}}
+
+  {{with $rv.Part}}
+  <details class="group row disc-part"{{if .On}} open{{end}}>
+    <summary>Part of a movie split across discs <span class="row-value">{{if .On}}part {{.Number}} of {{.Of}}{{else}}no{{end}}</span></summary>
+    {{with .Why}}<p class="small">Discern thinks so: {{.}}.</p>{{end}}
+    <p><label><input type="checkbox" name="is_part" value="on" id="is-part"{{if .On}} checked{{end}}> This disc is one part of the movie</label></p>
+    <fieldset class="disc-only part-numbers" data-enabled-by="is-part">
+      <legend class="visually-hidden">Which part</legend>
+      <label>Part <input type="number" name="part" min="1" max="9"{{if .Number}} value="{{.Number}}"{{end}}></label>
+      <label>of <input type="number" name="parts" min="2" max="9" value="{{.Of}}"></label>
+    </fieldset>
+    <p class="muted small">Discern keeps each part until every disc is ripped, joins them into one file, then imports it. Tick one title, the part on this disc.</p>
+  </details>
+  {{end}}
+
+  <h2 class="visually-hidden">Languages</h2>
+  {{if $rv.Langs.Unreadable}}<p class="alert">{{$rv.Langs.Summary}}</p>{{end}}
+  <details class="group row disc-langs"{{if $rv.Langs.On}} open{{end}}>
+    <summary>Languages <span class="row-value">{{if $rv.Langs.On}}chosen for this disc{{else if $rv.Langs.Unreadable}}see above{{else}}{{$rv.Langs.Summary}}{{end}}</span></summary>
+    {{if not $rv.Langs.Unreadable}}<p class="muted small">From Settings: {{$rv.Langs.Summary}}.</p>{{end}}
+    <p><label><input type="checkbox" name="disc_langs" value="on" id="disc-langs"{{if $rv.Langs.On}} checked{{end}}> Choose languages for this disc</label></p>
+    <p class="muted small">The choice applies to every title ticked.</p>
+    <fieldset class="disc-only" data-enabled-by="disc-langs">
+      <legend class="visually-hidden">This disc's languages</legend>
+      {{if $rv.Langs.Audio}}
+      <p class="field">Audio</p>
+      <div class="langs">{{range $rv.Langs.Audio}}<label><input type="checkbox" name="disc_audio" value="{{.Code}}"{{if .On}} checked{{end}}> {{.Name}}</label>
+      {{end}}</div>
+      {{else}}<p class="muted small">The chosen titles name no audio language Discern knows: their audio is kept as MakeMKV's default would.</p>{{end}}
+      {{if $rv.Langs.Subtitles}}
+      <p class="field">Subtitles</p>
+      <div class="langs">{{range $rv.Langs.Subtitles}}<label><input type="checkbox" name="disc_subtitles" value="{{.Code}}"{{if .On}} checked{{end}}> {{.Name}}</label>
+      {{end}}</div>
+      <p><label><input type="checkbox" name="disc_forced" value="on"{{if $rv.Langs.ForcedOnly}} checked{{end}}> Forced subtitles only</label></p>
+      {{end}}
+      <p><label><input type="checkbox" name="disc_commentary" value="on"{{if $rv.Langs.Commentary}} checked{{end}}> Keep commentary tracks</label></p>
+    </fieldset>
+  </details>
+
+  {{with $rv.Decision}}{{with .Reasons}}
+  <details class="group row"><summary>How Discern chose</summary>
+    <ul class="reasons muted small">{{range .}}<li>{{sentence .}}</li>{{end}}</ul>
+  </details>
+  {{end}}{{end}}
+
+  {{if remuxable .Job}}<button type="submit" name="strategy" value="backup" class="row-button" title="Copies the whole disc, then builds the MKV with mkvmerge: for a disc whose rip stalls">Back up and remux instead</button>{{end}}
+</form>
+{{if not $movieFirst}}{{template "movie" .}}{{end}}
+{{/* Its own form: forms can't be nested. */}}
+<form method="post" action="/jobs/{{$id}}/cancel"><button type="submit" class="row-button danger"{{if .Job.Part}} title="Cancels every disc of the set and deletes their files"{{end}}>{{if .Job.Part}}Cancel the set{{else}}Cancel job{{end}}</button></form>
+</div>
+<script src="/static/toggle.js" defer></script>
+{{end}}
+
+{{/* The review page's movie: the one chosen here, or the job's, or a note
+     that it is unknown; what TheDiscDB says; and the search. */}}
+{{define "movie"}}
 {{$id := .Job.ID}}{{$rv := .Review}}
-<section class="panel movie">
-  <h2>Movie</h2>
+<div class="movie">
+  <h2 class="visually-hidden">Movie</h2>
   {{with $rv.Pick}}
   <div class="pick">
     {{if .Poster}}<img class="poster" src="/posters/{{.TMDbID}}" alt="" width="780" height="1170">{{else}}<span class="poster none" aria-hidden="true"></span>{{end}}
@@ -167,8 +267,8 @@
       <p class="small">Chosen here: it is saved when you rip. <a href="/jobs/{{$id}}">Keep {{movieName $.Job.Movie}}</a></p>
     </div>
   </div>
-  {{else}}{{with .Job.Movie}}
-  <p><strong>{{movieName .}}</strong> <span class="muted small">TMDb {{.TMDbID}}</span></p>
+  {{else}}{{with $.Job.Movie}}
+  <p class="kv"><span>Movie</span><span><strong>{{movieName .}}</strong> <span class="muted small">TMDb {{.TMDbID}}</span></span></p>
   {{else}}
   <p class="note">Discern couldn't tell which movie this is. Search for it below.</p>
   {{end}}{{end}}
@@ -202,82 +302,7 @@
       <p class="muted small">The number in the movie's address on themoviedb.org.</p>
     </details>
   </details>
-</section>
-
-{{if eq (print .Job.Strategy) "backup"}}
-<p class="alert" role="alert">Backup + remux couldn't start: {{.Job.Note}}. Free some space in staging and choose it again, or rip directly.</p>
-{{end}}
-<form method="post" action="/jobs/{{$id}}/approve" class="panel ask review">
-  <input type="hidden" name="tmdb_id" value="{{if $rv.Movie}}{{$rv.Movie}}{{end}}">
-  <h2>Titles to rip</h2>
-  {{range $rv.Groups.Main}}{{template "titlerow" .}}{{end}}
-  {{with $rv.Decision}}
-  <div class="decision">
-    <p class="small"><span class="badge {{.Class}}">{{.Badge}}</span>{{with .Summary}} {{sentence .}}{{end}}</p>
-    {{with .Holds}}<ul class="holds">{{range .}}<li>{{sentence .}}</li>{{end}}</ul>{{end}}
-    {{with .Auto}}<p class="small">{{.}}</p>{{end}}
-    {{with .Reasons}}<details class="group"><summary>How Discern chose</summary>
-      <ul class="reasons muted small">{{range .}}<li>{{sentence .}}</li>{{end}}</ul>
-    </details>{{end}}
-  </div>
-  {{else}}{{if and .Job.Note (ne (print .Job.Strategy) "backup")}}<p class="muted small">Suggested because {{.Job.Note}}.</p>{{end}}{{end}}
-  {{with $rv.Groups.Cuts}}
-  <details class="group" open><summary>Possible other cuts ({{len .}})</summary>
-    <p class="muted small">Nearly as long as the title above: perhaps another cut of the movie.</p>
-    {{range .}}{{template "titlerow" .}}{{end}}
-  </details>
-  {{end}}
-  {{with $rv.Groups.Extras}}
-  <details class="group"><summary>Extras ({{len .}})</summary>{{range .}}{{template "titlerow" .}}{{end}}</details>
-  {{end}}
-  {{with $rv.Groups.Clips}}
-  <details class="group"><summary>Short clips, under 2 minutes ({{len .}})</summary>{{range .}}{{template "titlerow" .}}{{end}}</details>
-  {{end}}
-
-  {{with $rv.Part}}
-  <details class="group disc-part"{{if .On}} open{{end}}>
-    <summary>Part of a movie split across discs</summary>
-    {{with .Why}}<p class="small">Discern thinks so: {{.}}.</p>{{end}}
-    <p><label><input type="checkbox" name="is_part" value="on" id="is-part"{{if .On}} checked{{end}}> This disc is one part of the movie</label></p>
-    <fieldset class="disc-only part-numbers" data-enabled-by="is-part">
-      <legend class="visually-hidden">Which part</legend>
-      <label>Part <input type="number" name="part" min="1" max="9"{{if .Number}} value="{{.Number}}"{{end}}></label>
-      <label>of <input type="number" name="parts" min="2" max="9" value="{{.Of}}"></label>
-    </fieldset>
-    <p class="muted small">Discern keeps each part until every disc is ripped, joins them into one file, then imports it. Tick one title, the part on this disc.</p>
-  </details>
-  {{end}}
-
-  <h2>Languages</h2>
-  <p{{if $rv.Langs.Unreadable}} class="alert"{{end}}>{{$rv.Langs.Summary}}{{if not $rv.Langs.Unreadable}} <span class="muted small">· from Settings</span>{{end}}</p>
-  <details class="group disc-langs"{{if $rv.Langs.On}} open{{end}}>
-    <summary>Change for this disc</summary>
-    <p><label><input type="checkbox" name="disc_langs" value="on" id="disc-langs"{{if $rv.Langs.On}} checked{{end}}> Choose languages for this disc</label></p>
-    <p class="muted small">The choice applies to every title ticked above.</p>
-    <fieldset class="disc-only" data-enabled-by="disc-langs">
-      <legend class="visually-hidden">This disc's languages</legend>
-      {{if $rv.Langs.Audio}}
-      <p class="field">Audio</p>
-      <div class="langs">{{range $rv.Langs.Audio}}<label><input type="checkbox" name="disc_audio" value="{{.Code}}"{{if .On}} checked{{end}}> {{.Name}}</label>
-      {{end}}</div>
-      {{else}}<p class="muted small">The chosen titles name no audio language Discern knows: their audio is kept as MakeMKV's default would.</p>{{end}}
-      {{if $rv.Langs.Subtitles}}
-      <p class="field">Subtitles</p>
-      <div class="langs">{{range $rv.Langs.Subtitles}}<label><input type="checkbox" name="disc_subtitles" value="{{.Code}}"{{if .On}} checked{{end}}> {{.Name}}</label>
-      {{end}}</div>
-      <p><label><input type="checkbox" name="disc_forced" value="on"{{if $rv.Langs.ForcedOnly}} checked{{end}}> Forced subtitles only</label></p>
-      {{end}}
-      <p><label><input type="checkbox" name="disc_commentary" value="on"{{if $rv.Langs.Commentary}} checked{{end}}> Keep commentary tracks</label></p>
-    </fieldset>
-  </details>
-
-  {{if eq (print .Job.Strategy) "backup"}}<button type="submit" name="strategy" value="direct" class="primary">Rip directly</button>
-  {{else}}<button type="submit" class="primary">Rip and import</button>{{end}}
-  {{if remuxable .Job}}<button type="submit" name="strategy" value="backup" title="Copies the whole disc, then builds the MKV with mkvmerge: for a disc whose rip stalls">Rip with backup + remux</button>{{end}}
-</form>
-{{/* Its own form: forms can't be nested. */}}
-<form method="post" action="/jobs/{{$id}}/cancel" class="actions"><button type="submit" class="danger"{{if .Job.Part}} title="Cancels every disc of the set and deletes their files"{{end}}>{{if .Job.Part}}Cancel the set{{else}}Cancel job{{end}}</button></form>
-<script src="/static/toggle.js" defer></script>
+</div>
 {{end}}
 
 {{/* One title on the review page: a big tick box, its length, size and
