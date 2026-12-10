@@ -139,7 +139,7 @@
   <h2>Movie</h2>
   {{with $rv.Pick}}
   <div class="pick">
-    {{if .Poster}}<img class="poster" src="/posters/{{.TMDbID}}" alt="" width="342" height="513">{{else}}<span class="poster none" aria-hidden="true"></span>{{end}}
+    {{if .Poster}}<img class="poster" src="/posters/{{.TMDbID}}" alt="" width="780" height="1170">{{else}}<span class="poster none" aria-hidden="true"></span>{{end}}
     <div>
       <p class="card-title">{{.Title}}</p>
       <p class="muted small">{{if .Year}}{{.Year}} · {{end}}TMDb {{.TMDbID}}</p>
@@ -165,7 +165,7 @@
     <ul class="results">
       {{range .Results}}
       <li><a href="/jobs/{{$id}}?tmdb={{.TMDbID}}">
-        {{if .Poster}}<img class="poster" src="/posters/{{.TMDbID}}" alt="" width="342" height="513">{{else}}<span class="poster none" aria-hidden="true"></span>{{end}}
+        {{if .Poster}}<img class="poster" src="/posters/{{.TMDbID}}" alt="" width="780" height="1170">{{else}}<span class="poster none" aria-hidden="true"></span>{{end}}
         <span><strong>{{.Title}}</strong>{{if .Year}} <span class="muted">{{.Year}}</span>{{end}}</span>
       </a></li>
       {{end}}

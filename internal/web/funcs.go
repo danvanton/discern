@@ -3,6 +3,7 @@ package web
 import (
 	"fmt"
 	"html/template"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ var funcs = template.FuncMap{
 	"has":   slices.Contains[[]string, string],
 	"bytes": format.Bytes,
 	"pct":   func(p float64) int { return int(p*100 + 0.5) },
+	"arc":   discArc,
 	"ago":   ago,
 	"when":  func(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") },
 	"date":  func(t time.Time) string { return t.Local().Format("2 Jan 2006") },
@@ -282,4 +284,16 @@ func className(c string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// discRadius is the radius of the drawn disc's outer ring in its 200 by 200
+// picture (decision D90), and discArc the stroke-dasharray that draws the
+// share done along that ring: an SVG attribute, which the strict
+// Content-Security-Policy allows where an inline style is refused.
+const discRadius = 94
+
+func discArc(done float64) string {
+	done = max(0, min(done, 1))
+	ring := 2 * math.Pi * discRadius
+	return fmt.Sprintf("%.1f %.1f", ring*done, ring)
 }

@@ -1,7 +1,8 @@
 {{define "title"}}Discern{{end}}
+{{define "page"}}home{{end}}
 
 {{define "content"}}
-{{if .Error}}<p class="alert" role="alert">{{.Error}}</p>{{end}}
+{{if .Error}}<div class="notice"><p class="alert" role="alert">{{.Error}}</p></div>{{end}}
 
 {{template "jobs" .}}
 
@@ -11,49 +12,113 @@
 </section>
 {{end}}
 
-{{/* Refreshed every 2 seconds: the drives with their jobs, and the recent
-     jobs. */}}
+{{/* Refreshed every 2 seconds. One drive is shown with its film's poster
+     across the page, what it is doing and the recent films over the
+     poster's dark lower part, with other drives as cards above the films
+     (decision D90).
+
+     The poster keeps its element across refreshes (hx-preserve, by an id
+     naming the job and the film), so it doesn't flicker; a new job or film
+     gets a new id, and so a new picture. Until there is a poster, a drawn
+     disc stands in, with the scan's progress as an arc. */}}
 {{define "jobs"}}
 <div id="jobs" hx-get="/fragments/jobs" hx-trigger="every 2s" hx-swap="outerHTML">
-  <section class="drives">
-    {{range .Drives}}
-    <div class="drive">
-      <p class="drive-name">Drive {{.Name}}{{if .Pending}} <span class="badge ask" title="It starts when this job ends">new disc waiting</span>{{end}}</p>
-      {{with .Job}}{{template "card" .}}{{else}}
-      <div class="card idle">
-        <div class="poster none" aria-hidden="true"></div>
-        <div class="card-body">
-          <p class="card-title">{{tray .Tray}}</p>
-          <p class="muted small">A disc going in starts on its own. Scan one that was in the drive when Discern started.</p>
-          <form method="post" action="/drives/scan">
-            <input type="hidden" name="drive" value="{{.Path}}">
-            <button type="submit">Scan disc</button>
-          </form>
-        </div>
-      </div>
+  {{with .Hero}}
+  <section class="hero{{with .Job}} {{kind .Job.State}}{{if .Timing.Running}} working{{end}}{{if .Poster}} has-art{{end}}{{else}} idle{{end}}">
+    {{with .Job}}{{if .Poster}}
+    <img class="hero-art" id="art-{{.Job.ID}}-{{.Job.Movie.TMDbID}}" hx-preserve="true" src="/posters/{{.Job.Movie.TMDbID}}" alt="">
+    {{else}}
+    <div class="hero-disc">{{template "disc" .Scan}}{{with .Job.Disc}}{{with .Volume}}<p class="disc-label">{{.}}</p>{{end}}{{end}}</div>
+    {{end}}{{else}}
+    <div class="hero-disc">{{template "disc"}}</div>
+    {{end}}
+    <div class="hero-body">
+      {{with .Job}}
+      <p class="hero-state"><span class="dot" aria-hidden="true"></span>{{doing .Job}}</p>
+      <h1 class="hero-title"><a href="/jobs/{{.Job.ID}}">{{name .Job}}</a></h1>
+      <p class="hero-line">{{with .Line}}{{.}} · {{end}}{{if $.Hero.Set}}{{with .Job.Part}}Set of {{.Of}} discs{{else}}Disc set{{end}}{{else}}Drive {{$.Hero.Name}}{{end}}{{if $.Hero.Pending}} <span class="badge ask" title="It starts when this job ends">new disc waiting</span>{{end}}</p>
+      {{if copying .Job.State}}{{template "progress" .Job.Progress}}{{else if .Scan}}{{template "progress" .Scan.Done}}{{end}}
+      {{if .Timing.Running}}
+      <p class="hero-time">
+        <span>{{elapsed .Timing.Elapsed}} in{{with .Live}}{{if .ReadKnown}}, reading {{rate .ReadRate}}{{end}}{{end}}</span>
+        {{if copying .Job.State}}<span>{{if .Timing.LeftKnown}}{{left .Timing.Left}} left{{else}}estimating time left{{end}}</span>{{end}}
+      </p>
+      {{end}}
+      {{with .Scan}}{{with .Step}}<p class="hero-step">MakeMKV: {{.}}</p>{{end}}{{end}}
+      {{if waiting .Job.State}}<a class="button primary hero-action" href="/jobs/{{.Job.ID}}">Check and approve</a>{{end}}
+      {{else}}
+      <p class="hero-state"><span class="dot" aria-hidden="true"></span>Drive {{.Name}}</p>
+      <h1 class="hero-title">{{tray .Tray}}</h1>
+      <p class="hero-line">A disc going in starts on its own. Scan one that was in the drive when Discern started.</p>
+      <form method="post" action="/drives/scan" class="hero-action">
+        <input type="hidden" name="drive" value="{{.Path}}">
+        <button type="submit">Scan disc</button>
+      </form>
       {{end}}
     </div>
-    {{end}}
+    {{template "others" $}}
+    {{template "recent" $}}
   </section>
+  {{else}}
+  <section class="hero idle">
+    <div class="hero-disc">{{template "disc"}}</div>
+    <div class="hero-body">
+      <h1 class="hero-title">No drive found</h1>
+      <p class="hero-line">Discern looks for drives when it starts. Check that the container is given the drive.</p>
+    </div>
+    {{template "others" $}}
+    {{template "recent" $}}
+  </section>
+  {{end}}
 
-  <section class="recent">
-    <h2 class="section">Recent</h2>
-    {{if .Recent}}
-    <ul>
-      {{range .Recent}}
-      <li><a href="/jobs/{{.Job.ID}}">
-        {{template "poster" .}}
-        <span class="recent-name">{{name .Job}}{{with .Job.Movie}}{{if .Year}} <span class="muted small">{{.Year}}</span>{{end}}{{end}}</span>
-        <span class="recent-state {{kind .Job.State}}">{{doing .Job}}{{if failed .Job.State}}{{with (explain .Job).What}}: {{.}}{{end}}{{end}}</span>
-        <span class="muted small" title="{{when .Job.UpdatedAt}}">{{ago .Job.UpdatedAt}}</span>
-      </a></li>
-      {{end}}
-    </ul>
-    {{else}}<p class="muted">No finished jobs yet.</p>{{end}}
-  </section>
 </div>
 {{end}}
 
+{{/* The other drives, as cards above the recent films (decision D90). */}}
+{{define "others"}}
+{{if .Others}}
+<section class="drives">
+  {{range .Others}}
+  <div class="drive">
+    <p class="drive-name">{{if .Set}}Disc set{{else}}Drive {{.Name}}{{end}}{{if .Pending}} <span class="badge ask" title="It starts when this job ends">new disc waiting</span>{{end}}</p>
+    {{with .Job}}{{template "card" .}}{{else}}
+    <div class="card idle">
+      <div class="poster none" aria-hidden="true"></div>
+      <div class="card-body">
+        <p class="card-title">{{tray .Tray}}</p>
+        <p class="muted small">A disc going in starts on its own. Scan one that was in the drive when Discern started.</p>
+        <form method="post" action="/drives/scan">
+          <input type="hidden" name="drive" value="{{.Path}}">
+          <button type="submit">Scan disc</button>
+        </form>
+      </div>
+    </div>
+    {{end}}
+  </div>
+  {{end}}
+</section>
+{{end}}
+{{end}}
+
+{{/* The recent films as a row of posters; one without a poster is a tile
+     with its name. */}}
+{{define "recent"}}
+<section class="recent">
+  <h2 class="section">Recent</h2>
+  {{if .Recent}}
+  <ul>
+    {{range .Recent}}
+    <li><a href="/jobs/{{.Job.ID}}" title="{{name .Job}}: {{doing .Job}}, {{ago .Job.UpdatedAt}}">
+      {{if .Poster}}<img class="poster" src="/posters/{{.Job.Movie.TMDbID}}" alt="" width="780" height="1170">{{else}}<span class="poster none" aria-hidden="true">{{name .Job}}</span>{{end}}
+      <span class="visually-hidden">{{name .Job}}{{with .Job.Movie}}{{if .Year}} ({{.Year}}){{end}}{{end}}: </span>
+      <span class="recent-state {{kind .Job.State}}">{{doing .Job}}{{if failed .Job.State}}{{with (explain .Job).What}}: {{.}}{{end}}{{end}}</span>
+      <span class="recent-when" title="{{when .Job.UpdatedAt}}">{{ago .Job.UpdatedAt}}</span>
+    </a></li>
+    {{end}}
+  </ul>
+  {{else}}<p class="muted">Finished films show up here.</p>{{end}}
+</section>
+{{end}}
 {{define "health"}}
 <ul class="checks">
   {{range .Checks}}<li class="{{if .OK}}ok{{else}}bad{{end}}"><strong>{{.Name}}</strong> {{if .OK}}✓{{else}}✗{{end}} <span class="muted small">{{.Detail}}</span></li>{{end}}

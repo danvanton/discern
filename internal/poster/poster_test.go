@@ -67,11 +67,11 @@ func TestFetchKeepsASmallPoster(t *testing.T) {
 	if err := c.Fetch(context.Background(), 603); err != nil {
 		t.Fatal(err)
 	}
-	if p, _ := path.Load().(string); p != "/t/p/w342/abc123.png" {
+	if p, _ := path.Load().(string); p != "/t/p/w780/abc123.png" {
 		t.Errorf("fetched %s; want the 342-pixel width", p)
 	}
 	p, ct, ok := c.File(603)
-	if !ok || ct != "image/png" || filepath.Base(p) != "603.png" {
+	if !ok || ct != "image/png" || filepath.Base(p) != "603.w780.png" {
 		t.Fatalf("File = %q, %q, %v", p, ct, ok)
 	}
 	if b, _ := os.ReadFile(p); !bytes.Equal(b, img) {
@@ -163,7 +163,7 @@ func TestAFailedFetchIsRetriedAfterAnHour(t *testing.T) {
 // A poster found once is remembered, so a page refresh doesn't stat it.
 func TestFoundPostersAreRemembered(t *testing.T) {
 	c := New(t.TempDir(), nil, nil)
-	p := filepath.Join(c.Dir, "603.png")
+	p := filepath.Join(c.Dir, "603.w780.png")
 	if err := os.WriteFile(p, pngBytes(t), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -176,11 +176,12 @@ func TestFoundPostersAreRemembered(t *testing.T) {
 	}
 }
 
-// Prune keeps the posters asked for, removes the rest and any half-written
+// Prune keeps the posters asked for, removes the rest, any saved at another
+// width (603.w342, or before D91 named without the width) and any half-written
 // file, and leaves other files alone.
 func TestPrune(t *testing.T) {
 	c := New(t.TempDir(), nil, nil)
-	for _, name := range []string{"603.jpg", "559.png", "157.jpg", ".poster-123", "notes.txt"} {
+	for _, name := range []string{"603.w780.jpg", "559.w780.png", "157.w780.jpg", "157.jpg", "42.png", ".poster-123", "notes.txt", "7.w342.jpg", "7.wide.jpg", "603.w342.jpg"} {
 		if err := os.WriteFile(filepath.Join(c.Dir, name), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -194,7 +195,7 @@ func TestPrune(t *testing.T) {
 	for _, e := range entries {
 		left = append(left, e.Name())
 	}
-	if want := []string{"157.jpg", "603.jpg", "notes.txt"}; !slices.Equal(left, want) {
+	if want := []string{"157.w780.jpg", "603.w780.jpg", "7.wide.jpg", "notes.txt"}; !slices.Equal(left, want) {
 		t.Errorf("left %v; want %v", left, want)
 	}
 	if _, _, ok := c.File(559); ok {
@@ -234,7 +235,7 @@ func TestFetchFromAKnownAddress(t *testing.T) {
 	if err := c.FetchFrom(context.Background(), 603, "https://image.tmdb.org/t/p/original/known.png"); err != nil {
 		t.Fatal(err)
 	}
-	if p, _ := path.Load().(string); p != "/t/p/w342/known.png" {
+	if p, _ := path.Load().(string); p != "/t/p/w780/known.png" {
 		t.Errorf("fetched %s", p)
 	}
 	if err := c.FetchFrom(context.Background(), 604, "https://example.com/t/p/original/x.png"); err == nil {
@@ -254,7 +255,7 @@ func TestFetchWithoutALookup(t *testing.T) {
 
 func TestSized(t *testing.T) {
 	got, err := Sized("https://image.tmdb.org/t/p/original/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg")
-	if err != nil || got != "https://image.tmdb.org/t/p/w342/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg" {
+	if err != nil || got != "https://image.tmdb.org/t/p/w780/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg" {
 		t.Errorf("Sized = %q, %v", got, err)
 	}
 	if _, err := Sized("https://user@image.tmdb.org/t/p/original/a.jpg"); err == nil {

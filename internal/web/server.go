@@ -13,6 +13,7 @@ import (
 	"html/template"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -38,6 +39,14 @@ var templateFS embed.FS
 
 //go:embed static
 var staticFS embed.FS
+
+// The bundled title font (decision D92) is served as font/woff2 whatever the
+// system's own type table says: the static files come with nosniff.
+func init() {
+	if err := mime.AddExtensionType(".woff2", "font/woff2"); err != nil {
+		panic(err)
+	}
+}
 
 // Backend is what the UI needs from the rest of Discern. *app.App provides
 // it; tests use a fake.
@@ -73,6 +82,8 @@ type Backend interface {
 	TrialTally(ctx context.Context) (jobs.TrialTally, error)
 	// SetJobs lists a multi-disc set's discs (D76).
 	SetJobs(ctx context.Context, set int64) ([]*jobs.Job, error)
+	// WaitingJobs lists set parts waiting for their set or joining it (D76).
+	WaitingJobs(ctx context.Context) ([]*jobs.Job, error)
 }
 
 // Options configures the server.
@@ -296,8 +307,47 @@ func (s *server) chrome() chrome { return chrome{Version: s.opt.Version, SignOut
 type dashboardData struct {
 	chrome
 	Drives []driveCard
+	// Hero is the drive shown with its film's poster across the page, and
+	// Others the rest, as cards (decision D90). Hero is nil with no drives.
+	Hero   *driveCard
+	Others []driveCard
 	Recent []card
 	Error  string
+}
+
+// heroRank orders drives for the dashboard's poster (decision D90): a job
+// waiting for the user first, then one copying the film (a set being joined
+// too), then a scan, then any other job, and an idle drive last.
+func heroRank(d driveCard) int {
+	if d.Job == nil {
+		return 4
+	}
+	switch s := d.Job.Job.State; {
+	case s == jobs.NeedsYou:
+		return 0
+	case copying(s):
+		return 1
+	case s == jobs.Detected || s == jobs.Scanning:
+		return 2
+	}
+	return 3
+}
+
+// pickHero splits the drives into the one shown with the poster and the
+// rest, keeping their order. Ties go to the drive listed first.
+func pickHero(drives []driveCard) (*driveCard, []driveCard) {
+	if len(drives) == 0 {
+		return nil, nil
+	}
+	best := 0
+	for i, d := range drives {
+		if heroRank(d) < heroRank(drives[best]) {
+			best = i
+		}
+	}
+	hero := drives[best]
+	others := slices.Concat(drives[:best], drives[best+1:])
+	return &hero, others
 }
 
 // dashboardData lists each drive with its job, or its tray's state, and the
@@ -334,7 +384,27 @@ func (s *server) dashboardData(ctx context.Context) (dashboardData, error) {
 		}
 		d.Drives = append(d.Drives, dc)
 	}
+	// A set being joined no longer holds a drive, but it is still copying
+	// the film: it is shown like a drive, and so not among the recent jobs.
+	waiting, err := s.b.WaitingJobs(ctx)
+	if err != nil {
+		return dashboardData{}, err
+	}
+	for _, j := range waiting {
+		if j.State != jobs.Joining {
+			continue
+		}
+		c, err := s.cardFor(ctx, j, nil, now)
+		if err != nil {
+			return dashboardData{}, err
+		}
+		d.Drives = append(d.Drives, driveCard{Set: true, Job: &c})
+	}
+	d.Hero, d.Others = pickHero(d.Drives)
 	for _, j := range recent {
+		if j.State == jobs.Joining {
+			continue
+		}
 		c, err := s.cardFor(ctx, j, nil, now)
 		if err != nil {
 			return dashboardData{}, err

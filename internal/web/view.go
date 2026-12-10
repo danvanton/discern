@@ -209,6 +209,9 @@ type driveCard struct {
 	Tray    drive.State
 	Pending bool // a new disc waits for the current job to end
 	Job     *card
+	// Set marks a multi-disc set being joined rather than a drive: the join
+	// no longer holds a drive (decision D90).
+	Set bool
 }
 
 // cardFor builds a job's card. Events are read only for jobs whose step is
@@ -218,7 +221,7 @@ func (s *server) cardFor(ctx context.Context, j *jobs.Job, events []jobs.Event, 
 	if j.Movie != nil {
 		_, _, c.Poster = s.b.Poster(j.Movie.TMDbID)
 	}
-	if events == nil && j.State.Active() {
+	if events == nil && (j.State.Active() || j.State == jobs.Joining) {
 		var err error
 		if events, err = s.b.Events(ctx, j.ID); err != nil {
 			return card{}, err

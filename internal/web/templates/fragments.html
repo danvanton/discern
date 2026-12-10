@@ -6,7 +6,7 @@
 
 {{/* The poster, from Discern's own cache (decision D23), or the name's first
      letter in its place. Decorative: the name is always written beside it. */}}
-{{define "poster"}}{{if .Poster}}<img class="poster" src="/posters/{{.Job.Movie.TMDbID}}" alt="" width="342" height="513">{{else}}<div class="poster none" aria-hidden="true">{{initial .Job}}</div>{{end}}{{end}}
+{{define "poster"}}{{if .Poster}}<img class="poster" src="/posters/{{.Job.Movie.TMDbID}}" alt="" width="780" height="1170">{{else}}<div class="poster none" aria-hidden="true">{{initial .Job}}</div>{{end}}{{end}}
 
 {{/* A job's card: the whole card is the link to its page (decision D22). */}}
 {{define "card"}}
@@ -21,3 +21,15 @@
   </div>
 </a>
 {{end}}
+
+{{/* A flat drawn disc: what stands in for a poster until there is one
+     (decision D90). Given a scan's progress, an arc along the outer ring
+     shows the share read; given nil, the disc alone. The ring's radius is
+     funcs.go's discRadius. */}}
+{{define "disc"}}<svg class="disc" viewBox="0 0 200 200" aria-hidden="true" focusable="false">
+<circle class="ring" cx="100" cy="100" r="94"/>
+<circle class="ring thin" cx="100" cy="100" r="62"/>
+<circle class="hub" cx="100" cy="100" r="28"/>
+<circle class="ring" cx="100" cy="100" r="7.5"/>
+{{with .}}<circle class="arc" cx="100" cy="100" r="94" stroke-dasharray="{{arc .Done}}" transform="rotate(-90 100 100)"/>{{end}}
+</svg>{{end}}

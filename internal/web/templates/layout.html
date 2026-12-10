@@ -8,12 +8,14 @@
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/htmx.min.js" defer></script>
 </head>
-<body>
+<body class="{{block "page" .}}{{end}}">
   <header class="top">
     <a href="/" class="brand">Discern</a>
-    <span class="muted">{{.Version}}</span>
-    <a href="/settings" class="nav button">Settings</a>
-    {{if .SignOut}}<form method="post" action="/logout" class="signout"><button type="submit">Sign out</button></form>{{end}}
+    <span class="version">{{.Version}}</span>
+    <nav>
+      <a href="/settings" class="nav button">Settings</a>
+      {{if .SignOut}}<form method="post" action="/logout" class="signout"><button type="submit">Sign out</button></form>{{end}}
+    </nav>
   </header>
   <main>
     {{template "content" .}}

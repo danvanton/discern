@@ -139,7 +139,7 @@ func TestThePosterIsFetchedWhenTheMovieIsKnown(t *testing.T) {
 		if _, ct, ok := w.app.Poster(603); ok {
 			mu.Lock()
 			defer mu.Unlock()
-			if ct != "image/png" || asked != "/t/p/w342/matrix.png" {
+			if ct != "image/png" || asked != "/t/p/w780/matrix.png" {
 				t.Errorf("poster %s, fetched %s; want the PNG poster at 342 pixels", ct, asked)
 			}
 			return
@@ -269,7 +269,7 @@ func TestStartPrunesUnusedPosters(t *testing.T) {
 	w.waitFor(t, j.ID, jobs.NeedsYou) // identified as The Matrix (603)
 	dir := t.TempDir()
 	w.app.Posters = poster.New(dir, func(context.Context, int) (string, error) { return "", errors.New("offline") }, w.app.log)
-	for _, name := range []string{"603.jpg", "559.jpg"} {
+	for _, name := range []string{"603.w780.jpg", "559.w780.jpg"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -278,10 +278,10 @@ func TestStartPrunesUnusedPosters(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.app.Wait(5 * time.Second)
-	if _, err := os.Stat(filepath.Join(dir, "603.jpg")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "603.w780.jpg")); err != nil {
 		t.Error("the waiting job's poster was removed")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "559.jpg")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, "559.w780.jpg")); !os.IsNotExist(err) {
 		t.Error("a poster no job uses was kept")
 	}
 }

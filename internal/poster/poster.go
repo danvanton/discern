@@ -1,6 +1,6 @@
 // Package poster fetches movie posters and keeps them on disk, so the web UI
 // can show them without the browser ever contacting TMDb (decisions D23,
-// D31).
+// D31, D91).
 //
 // A poster is decoration. Nothing here can fail a job: a poster that can't be
 // fetched is simply not shown.
@@ -28,10 +28,13 @@ const (
 	// host is the only place posters are fetched from: TMDb's image server,
 	// which is where Radarr's lookup points.
 	host = "image.tmdb.org"
-	// width is the size asked for: 342 pixels wide is about 30 KB, sharp on a
-	// phone, where the original can be several megabytes.
-	width = "w342"
-	// maxBytes caps a download. A w342 poster is far smaller.
+	// width is the size asked for (decision D91): 780 pixels wide, about
+	// 100-250 KB, stays sharp across a phone's screen and most of a desktop's,
+	// where the full-bleed page shows it (D90); the original can be several
+	// megabytes. The width is part of each file's name, so a poster saved at
+	// another width is fetched again.
+	width = "w780"
+	// maxBytes caps a download. A w780 poster is far smaller.
 	maxBytes = 2 << 20
 	// retryAfter is how long a failed fetch waits before it is tried again:
 	// long enough not to hammer Radarr or TMDb from every page refresh,
@@ -42,10 +45,14 @@ const (
 // tmdbPath is a TMDb image address: /t/p/<size>/<file>.
 var tmdbPath = regexp.MustCompile(`^/t/p/[a-z0-9]+/([A-Za-z0-9_-]+\.(?:jpg|jpeg|png))$`)
 
+// savedName matches a saved poster's name without its extension: the TMDb
+// id, then the width it was saved at (603.w780), or no width before D91 (603).
+var savedName = regexp.MustCompile(`^([0-9]+)(?:\.(w[0-9]+))?$`)
+
 // types are the image formats kept, by the content type the bytes show.
 var types = map[string]string{"image/jpeg": ".jpg", "image/png": ".png"}
 
-// Cache keeps posters in Dir as <tmdb id>.jpg or .png.
+// Cache keeps posters in Dir as <tmdb id>.w780.jpg or .png.
 type Cache struct {
 	Dir string
 	// URL returns a movie's poster address, from Radarr's lookup.
@@ -94,7 +101,7 @@ func (c *Cache) File(tmdbID int) (path, contentType string, ok bool) {
 		return f.path, f.contentType, true
 	}
 	for ct, ext := range types {
-		p := filepath.Join(c.Dir, strconv.Itoa(tmdbID)+ext)
+		p := filepath.Join(c.Dir, fileName(tmdbID, ext))
 		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
 			c.mu.Lock()
 			if c.found == nil {
@@ -108,7 +115,14 @@ func (c *Cache) File(tmdbID int) (path, contentType string, ok bool) {
 	return "", "", false
 }
 
-// Prune removes the cached posters of movies not in keep, and anything left
+// fileName is the name a poster is saved under: the TMDb id, the width and
+// the image type, as in 603.w780.jpg.
+func fileName(tmdbID int, ext string) string {
+	return strconv.Itoa(tmdbID) + "." + width + ext
+}
+
+// Prune removes the cached posters of movies not in keep, posters saved at
+// another width (603.w342.jpg, or 603.jpg from before D91), and anything left
 // half-written: search results nobody picked would otherwise pile up for
 // ever. A pruned poster is fetched again if a page needs it.
 func (c *Cache) Prune(keep map[int]bool) error {
@@ -121,11 +135,21 @@ func (c *Cache) Prune(keep map[int]bool) error {
 	}
 	for _, e := range entries {
 		name := e.Name()
-		id, err := strconv.Atoi(strings.TrimSuffix(name, filepath.Ext(name)))
-		ours := err == nil && types[mimeOf(filepath.Ext(name))] != ""
+		ext := filepath.Ext(name)
+		m := savedName.FindStringSubmatch(strings.TrimSuffix(name, ext))
+		var id int
+		ours := m != nil && mimeOf(ext) != ""
+		if ours {
+			var err error
+			id, err = strconv.Atoi(m[1])
+			ours = err == nil
+		}
+		current := ours && m[2] == width
 		switch {
 		case strings.HasPrefix(name, ".poster-"): // a fetch cut off mid-write
-		case !ours || keep[id]:
+		case !ours:
+			continue
+		case current && keep[id]:
 			continue
 		}
 		if err := os.Remove(filepath.Join(c.Dir, name)); err != nil {
@@ -239,7 +263,7 @@ func (c *Cache) fetch(ctx context.Context, tmdbID int, raw string) error {
 	if !ok {
 		return fmt.Errorf("the poster is not a JPEG or PNG image")
 	}
-	return save(c.Dir, strconv.Itoa(tmdbID)+ext, body)
+	return save(c.Dir, fileName(tmdbID, ext), body)
 }
 
 // Sized checks that raw is a poster on TMDb's image server and returns its

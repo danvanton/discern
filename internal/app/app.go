@@ -642,6 +642,12 @@ func (a *App) Wait(timeout time.Duration) bool {
 	}
 }
 
+// WaitingJobs lists the parts of multi-disc sets waiting for the rest of
+// their set, or joining it (decision D76).
+func (a *App) WaitingJobs(ctx context.Context) ([]*jobs.Job, error) {
+	return a.store.WaitingJobs(ctx)
+}
+
 // SetJobs lists the discs of a multi-disc set (decision D76).
 func (a *App) SetJobs(ctx context.Context, set int64) ([]*jobs.Job, error) {
 	return a.store.SetJobs(ctx, set)

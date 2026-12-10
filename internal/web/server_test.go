@@ -45,6 +45,7 @@ type fakeBackend struct {
 	retriedBackup int64
 	settingsErr   error
 	posters       map[int]string // TMDb id → cached file
+	recent        []int64        // RecentJobs' ids; nil means 3 and 4
 	live          map[string]makemkv.Live
 	scan          map[string]makemkv.ScanProgress
 	trays         map[string]drive.State
@@ -100,7 +101,25 @@ func (f *fakeBackend) ActiveJobs(context.Context) ([]*jobs.Job, error) {
 	return out, nil
 }
 func (f *fakeBackend) RecentJobs(context.Context, int) ([]*jobs.Job, error) {
-	return []*jobs.Job{f.jobs[3], f.jobs[4]}, nil
+	ids := f.recent
+	if ids == nil {
+		ids = []int64{3, 4}
+	}
+	var out []*jobs.Job
+	for _, id := range ids {
+		out = append(out, f.jobs[id])
+	}
+	return out, nil
+}
+func (f *fakeBackend) WaitingJobs(context.Context) ([]*jobs.Job, error) {
+	var out []*jobs.Job
+	for _, j := range f.jobs {
+		if j.State == jobs.WaitingForSet || j.State == jobs.Joining {
+			out = append(out, j)
+		}
+	}
+	slices.SortFunc(out, func(a, b *jobs.Job) int { return int(a.ID - b.ID) })
+	return out, nil
 }
 func (f *fakeBackend) DriveList() []string       { return []string{"/dev/sr0", "/dev/sr1"} }
 func (f *fakeBackend) Pending(drive string) bool { return drive == "/dev/sr0" }
@@ -579,8 +598,8 @@ func TestPosters(t *testing.T) {
 	b.posters = map[int]string{603: file, 0: file, -1: file}
 	srv := newServer(t, b)
 
-	if _, body := get(t, srv, "/"); !strings.Contains(body, `<img class="poster" src="/posters/603"`) {
-		t.Error("the dashboard doesn't show The Matrix's poster")
+	if _, body := get(t, srv, "/"); !strings.Contains(body, `<img class="hero-art" id="art-1-603" hx-preserve="true" src="/posters/603"`) {
+		t.Error("the dashboard doesn't show The Matrix's poster across the page")
 	}
 	if _, body := get(t, srv, "/jobs/2"); !strings.Contains(body, `<div class="poster none" aria-hidden="true">S</div>`) {
 		t.Error("a job without a poster should show its name's first letter")
@@ -1363,5 +1382,125 @@ func TestEveryFailureKindHasPlainWords(t *testing.T) {
 		if p := explain(&jobs.Job{Failure: &jobs.Failure{Kind: k}, Note: "note"}); p.What == "note" || p.Todo == "" {
 			t.Errorf("kind %q has no plain words", k)
 		}
+	}
+}
+
+// The poster across the dashboard goes to the drive that most needs the
+// user: waiting for approval, then copying, then scanning, then any other
+// job, then an idle drive; ties to the drive listed first (decision D90).
+func TestPickHero(t *testing.T) {
+	drive := func(name string, s jobs.State) driveCard {
+		if s == "" {
+			return driveCard{Name: name}
+		}
+		return driveCard{Name: name, Job: &card{Job: &jobs.Job{State: s}}}
+	}
+	for _, c := range []struct {
+		drives []driveCard
+		hero   string
+		others string
+	}{
+		{[]driveCard{drive("a", ""), drive("b", jobs.Scanning)}, "b", "a"},
+		{[]driveCard{drive("a", jobs.Scanning), drive("b", jobs.Ripping)}, "b", "a"},
+		{[]driveCard{drive("a", jobs.Remuxing), drive("b", jobs.NeedsYou), drive("c", jobs.Detected)}, "b", "a c"},
+		{[]driveCard{drive("a", jobs.Verifying), drive("b", jobs.Detected)}, "b", "a"},
+		{[]driveCard{drive("a", jobs.Scanning), drive("b", jobs.BackingUp)}, "b", "a"},
+		{[]driveCard{drive("a", ""), drive("b", jobs.Importing)}, "b", "a"},
+		{[]driveCard{drive("a", jobs.Ripping), drive("b", jobs.Joining)}, "a", "b"},
+		{[]driveCard{drive("a", "")}, "a", ""},
+	} {
+		hero, others := pickHero(c.drives)
+		var names []string
+		for _, d := range others {
+			names = append(names, d.Name)
+		}
+		if hero == nil || hero.Name != c.hero || strings.Join(names, " ") != c.others {
+			t.Errorf("%v: hero %v, others %v; want %s, %q", c.drives, hero, names, c.hero, c.others)
+		}
+	}
+	if hero, others := pickHero(nil); hero != nil || others != nil {
+		t.Error("no drives should give no hero")
+	}
+}
+
+// The drawn disc's arc covers the scan's share of the ring, and stays
+// within it for out-of-range values.
+func TestDiscArc(t *testing.T) {
+	for done, want := range map[float64]string{0: "0.0 590.6", 0.5: "295.3 590.6", 1: "590.6 590.6", -1: "0.0 590.6", 2: "590.6 590.6"} {
+		if got := discArc(done); got != want {
+			t.Errorf("discArc(%v) = %q; want %q", done, got, want)
+		}
+	}
+}
+
+// Until a film has a poster, the dashboard's drive shows a drawn disc with
+// the disc's label, and a scan's progress as an arc along its ring; the
+// poster's element is kept across refreshes by an id naming job and film
+// (decision D90).
+func TestHeroDrawsTheDiscUntilThereIsAPoster(t *testing.T) {
+	b := newBackend()
+	b.jobs[5] = &jobs.Job{ID: 5, Drive: "/dev/sr0", State: jobs.Scanning, Disc: &makemkv.Disc{Volume: "STAR_TREK_III"}, UpdatedAt: time.Now()}
+	b.active = []int64{5}
+	b.scan = map[string]makemkv.ScanProgress{"/dev/sr0": {Step: "Scanning contents", Done: 0.5}}
+	_, body := get(t, newServer(t, b), "/fragments/jobs")
+	for _, want := range []string{
+		`<section class="hero busy working">`, `<svg class="disc"`, `stroke-dasharray="295.3 590.6"`,
+		`<p class="disc-label">STAR_TREK_III</p>`, "MakeMKV: Scanning contents",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("a scanning disc without a poster is missing %q", want)
+		}
+	}
+	if strings.Contains(body, "hero-art") {
+		t.Error("a job without a poster shows one")
+	}
+
+	// Once the film is known and has a poster, the poster replaces the disc.
+	b.jobs[5].State = jobs.NeedsYou
+	b.jobs[5].Movie = &jobs.Movie{TMDbID: 603, Title: "The Matrix", Year: 1999}
+	b.posters = map[int]string{603: "/nowhere/603.w780.png"}
+	_, body = get(t, newServer(t, b), "/fragments/jobs")
+	if !strings.Contains(body, `id="art-5-603" hx-preserve="true"`) || strings.Contains(body, `<svg class="disc"`) {
+		t.Error("the poster should replace the drawn disc, kept by an id naming job and film")
+	}
+}
+
+// A set being joined no longer holds a drive, but it is still copying the
+// film: the dashboard shows it like a drive, with the poster when nothing
+// needs the user more, and not among the recent jobs (decision D90).
+func TestDashboardShowsAJoiningSet(t *testing.T) {
+	b := newBackend()
+	now := time.Now()
+	b.jobs[6] = &jobs.Job{ID: 6, Drive: "/dev/sr0", State: jobs.Joining, Progress: 0.5, UpdatedAt: now,
+		Movie: &jobs.Movie{TMDbID: 414419, Title: "Kill Bill: The Whole Bloody Affair", Year: 2011},
+		Part:  &jobs.Part{Set: 1, Number: 2, Of: 2}}
+	b.jobs[7] = &jobs.Job{ID: 7, Drive: "/dev/sr0", State: jobs.WaitingForSet, UpdatedAt: now, Part: &jobs.Part{Set: 2, Number: 1, Of: 2}}
+	b.events = map[int64][]jobs.Event{6: {{At: now.Add(-3 * time.Minute), From: jobs.WaitingForSet, To: jobs.Joining}}}
+	b.posters = map[int]string{414419: "/nowhere/414419.w780.jpg"}
+	b.recent = []int64{6, 4}
+
+	// Another drive copying the film keeps the poster: listed first.
+	b.active = []int64{2}
+	_, body := get(t, newServer(t, b), "/fragments/jobs")
+	if !strings.Contains(body, "Disc set") || !strings.Contains(body, "Joining the discs 50%") || strings.Contains(body, "art-6-414419") {
+		t.Error("with sr1 ripping, the join should be a card named Disc set")
+	}
+
+	// With no drive busy, the join takes the poster, timed, and leaves Recent.
+	b.active = []int64{}
+	_, body = get(t, newServer(t, b), "/fragments/jobs")
+	for _, want := range []string{
+		`id="art-6-414419"`, "Kill Bill: The Whole Bloody Affair", "Set of 2 discs", "Joining the discs 50%",
+		`<progress class="bar" max="100" value="50">`, "3:0",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("a joining set without a busy drive is missing %q", want)
+		}
+	}
+	if strings.Count(body, `href="/jobs/6"`) != 1 {
+		t.Error("the joining set should be shown once, not again among the recent jobs")
+	}
+	if strings.Contains(body, `href="/jobs/7"`) {
+		t.Error("a part waiting for its set is not copying: it shouldn't be shown like a drive")
 	}
 }
