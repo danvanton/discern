@@ -32,6 +32,12 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 
 
 FROM ${DEBIAN_IMAGE} AS makemkv-oss
+# `make install` also installs libmmbd, a library that lets other players
+# (VLC and the like) decrypt discs through makemkvcon. Discern never uses it,
+# so it is deleted and the image holds nothing whose only job is decrypting
+# (decision D103). makemkvcon 2.0.0 links only libmakemkv, libdriveio,
+# libcurl and libc, and names libmmbd only in messages about setting it up
+# for other players; in makemkv-oss only the GUI, not built here, uses it.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       build-essential pkg-config ca-certificates curl \
@@ -48,6 +54,7 @@ RUN set -eu; . ./pin.env; \
     ./configure --prefix=/usr --disable-gui; \
     make -j"$(nproc)"; \
     make install DESTDIR=/out; \
+    rm /out/usr/lib/libmmbd.so.0; \
     install -D -m 644 License.txt /out/usr/share/doc/makemkv-oss/License.txt; \
     printf 'Built from https://www.makemkv.com/download/%s\nSHA-256 %s\n' "$f" "$MAKEMKV_OSS_SHA256" \
       > /out/usr/share/doc/makemkv-oss/SOURCE
@@ -81,7 +88,8 @@ RUN ldconfig \
       ldd "$f" 2>&1 || true; \
     done > /tmp/ldd.txt \
  && ! grep 'not found' /tmp/ldd.txt \
- && rm /tmp/ldd.txt
+ && rm /tmp/ldd.txt \
+ && ! ls /usr/lib/libmmbd* 2>/dev/null
 
 # The user Discern runs as. Compose usually overrides it with `user:` to the
 # owner of the media folders; any user works as long as it can write /config.

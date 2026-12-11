@@ -2,7 +2,7 @@
 
 Discern watches optical drives, works out which titles on a disc are the movie, rips them with MakeMKV (`makemkvcon`, run as a subprocess) and imports them into Radarr. It is written in Go 1.27 and is a single binary with a web UI.
 
-The design, every decision (D1–D102) and the reason for each are in `docs/DESIGN.md`. Read the relevant section before changing a part. When a change alters behaviour the design describes, update the design doc in the same change. New decisions get the next D-number in the decision log (section 17), marked Proposed until the owner accepts them.
+The design, every decision (D1–D103) and the reason for each are in `docs/DESIGN.md`. Read the relevant section before changing a part. When a change alters behaviour the design describes, update the design doc in the same change. New decisions get the next D-number in the decision log (section 17), marked Proposed until the owner accepts them.
 
 ## Layout
 
@@ -65,7 +65,8 @@ gofmt -l .                       # must print nothing
   - A partial unique index allows one active job per drive.
 - **Never make Radarr download anything.** Movies are added unmonitored, with no search, and the client enforces it.
 - **Secrets** come from environment variables or `*_FILE` files. They never appear in URLs, logs or error messages; the Radarr key goes in a header.
-- **MakeMKV's proprietary part is never bundled** in the repo or the image. `makemkvcon` is installed at first start, after the user accepts its EULA (decisions D6, D14). Only the open-source `makemkv-oss` libraries are built into the image.
+- **MakeMKV's proprietary part is never bundled** in the repo or the image. `makemkvcon` is installed at first start, after the user accepts its EULA (decisions D6, D14). Only the open-source `makemkv-oss` libraries are built into the image, without `libmmbd` (D103).
+- **Discern never handles decryption keys** (D103). It never ships, fetches, scrapes or suggests a MakeMKV key (the user brings their own), and never reads, copies, logs or bundles a disc's keys (a backup's `MAKEMKV/AACS` folder, MakeMKV's key cache). Diagnostics bundles hold only the files `Evidence.WriteBundle` lists, with the MakeMKV key removed. Its words, in the UI and the docs, describe copying discs you own, never "removing DRM" or "cracking" a disc.
 - **The MakeMKV pin changes only through `scripts/update-makemkv-pin.sh`,** which checks the signature. `TestPinMatchesSignedFile` fails if `pin.env`, the signed file and the key disagree.
 - **Web UI.**
   - Nothing inline (no scripts, no `style=`): the Content-Security-Policy forbids it.

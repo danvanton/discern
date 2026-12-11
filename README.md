@@ -75,7 +75,13 @@ Everything else is on the web UI's **Settings** page, saved in Discern's databas
 
 ## Legal
 
-Discern is for backing up discs you own. It does not decrypt anything itself and does not include MakeMKV's program. The image contains only MakeMKV's open-source libraries, and each release links their source. Each user installs MakeMKV through Discern, accepts [MakeMKV's licence](https://www.makemkv.com/eula/) and supplies their own key. Discern has no download or sharing features.
+Discern is for copying discs you own into your own library. It works with any disc MakeMKV can read, including discs with no copy protection, such as home-made Blu-rays.
+
+- **The law where you live applies to you.** In many countries, including the United States and the United Kingdom, getting around a disc's copy protection is unlawful even for a disc you own, and owning it isn't a defence. You are responsible for checking whether you may copy a given disc. This section isn't legal advice.
+- **Discern doesn't decrypt anything itself.** It runs MakeMKV, which you download from makemkv.com through Discern after accepting [MakeMKV's licence](https://www.makemkv.com/eula/). You supply your own MakeMKV key: Discern never ships, fetches or looks up one.
+- **The image holds none of MakeMKV's program.** It contains only MakeMKV's open-source libraries, and each release links their source. Their `libmmbd`, a decryption library for other players, is left out.
+- **Discern doesn't share or download films.** It has no download, indexer or sharing features, and it never asks Radarr to search for or download anything.
+- **Diagnostics bundles hold no keys.** The bundle offered after a stalled rip, meant for MakeMKV's forum, has your MakeMKV key removed. It never includes anything from the disc's key folder.
 
 ## How it's built
 
@@ -83,4 +89,4 @@ The design and every decision in it are the author's; the code is written with [
 
 ## Licence
 
-[GPL-3.0](LICENSE). Disc metadata from [TheDiscDB](https://thediscdb.com) (MIT). MakeMKV is proprietary software by GuinpinSoft and is not part of this project.
+[GPL-3.0](LICENSE). Disc metadata from [TheDiscDB](https://thediscdb.com) (MIT). Movie details and posters from [TMDB](https://www.themoviedb.org/): this product uses the TMDB API but is not endorsed or certified by TMDB. MakeMKV is proprietary software by GuinpinSoft and is not part of this project.

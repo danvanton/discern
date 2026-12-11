@@ -1109,6 +1109,10 @@ func TestSettingsPage(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(body, `value="default" checked`) || !strings.Contains(body, `name="eject" value="on" checked`) {
 		t.Fatalf("settings page: %d; want MakeMKV's default and eject on", resp.StatusCode)
 	}
+	// TMDB's terms ask for this sentence, word for word (decision D103).
+	if !strings.Contains(body, "This product uses the TMDB API but is not endorsed or certified by TMDB.") {
+		t.Error("the settings page lacks TMDB's notice")
+	}
 
 	form := url.Values{"eject": nil, "languages": {"chosen"}, "audio": {"fre", "eng"}, "subtitles": {"eng"}, "forced_only": {"on"}}
 	if resp, _ := do(t, srv, "POST", "/settings", form, true, same); resp.StatusCode != 303 {
