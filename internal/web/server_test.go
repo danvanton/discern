@@ -1109,9 +1109,17 @@ func TestSettingsPage(t *testing.T) {
 	if resp.StatusCode != 200 || !strings.Contains(body, `value="default" checked`) || !strings.Contains(body, `name="eject" value="on" checked`) {
 		t.Fatalf("settings page: %d; want MakeMKV's default and eject on", resp.StatusCode)
 	}
-	// TMDB's terms ask for this sentence, word for word (decision D103).
-	if !strings.Contains(body, "This product uses the TMDB API but is not endorsed or certified by TMDB.") {
+	// TMDB's terms ask for its logo and this sentence, word for word
+	// (decision D103).
+	if !strings.Contains(body, "This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.") {
 		t.Error("the settings page lacks TMDB's notice")
+	}
+	if !strings.Contains(body, `src="/static/tmdb-logo.svg"`) {
+		t.Error("the settings page lacks TMDB's logo")
+	}
+	if resp, logo := do(t, srv, "GET", "/static/tmdb-logo.svg", nil, false, nil); resp.StatusCode != 200 ||
+		resp.Header.Get("Content-Type") != "image/svg+xml" || !strings.HasPrefix(logo, "<svg") {
+		t.Errorf("the logo: %d %q; want TMDB's SVG", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
 
 	form := url.Values{"eject": nil, "languages": {"chosen"}, "audio": {"fre", "eng"}, "subtitles": {"eng"}, "forced_only": {"on"}}

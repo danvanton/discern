@@ -415,6 +415,10 @@ button.danger { color: var(--bad); border-color: var(--bad); }
 .settings .choice.select { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; justify-content: space-between; padding: 0.6rem 0; }
 .settings .choice.select > label { padding: 0; cursor: default; }
 .settings .muted.small { margin: 0.6rem 0 0; }
+/* TMDB's logo in About: small, so it stays less prominent than Discern's
+   own name, as TMDB's terms ask (decision D103). */
+.settings .tmdb { margin: 0.75rem 0 0; line-height: 0; }
+.settings .tmdb img { display: inline-block; height: 14px; width: auto; }
 .settings .muted.small + .choice { margin-top: 0.6rem; border-top: 1px solid var(--line); }
 .settings .langs { gap: 0.5rem; margin: 0.4rem 0 0.9rem; }
 .settings .langs label { position: relative; display: inline-flex; align-items: center; min-height: 2.5rem; margin: 0; padding: 0 0.95rem; border: 1px solid var(--line); border-radius: 999px; font-weight: 400; cursor: pointer; }

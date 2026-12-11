@@ -89,4 +89,4 @@ The design and every decision in it are the author's; the code is written with [
 
 ## Licence
 
-[GPL-3.0](LICENSE). Disc metadata from [TheDiscDB](https://thediscdb.com) (MIT). Movie details and posters from [TMDB](https://www.themoviedb.org/): this product uses the TMDB API but is not endorsed or certified by TMDB. MakeMKV is proprietary software by GuinpinSoft and is not part of this project.
+[GPL-3.0](LICENSE). Disc metadata from [TheDiscDB](https://thediscdb.com) (MIT). Movie details and posters from [TMDB](https://www.themoviedb.org/): this product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB. MakeMKV is proprietary software by GuinpinSoft and is not part of this project.
