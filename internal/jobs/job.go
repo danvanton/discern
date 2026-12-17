@@ -31,6 +31,9 @@ type Job struct {
 	// Part is the job's place in a multi-disc movie's set (decision D76);
 	// nil for a disc that is the whole movie. It is set on approval.
 	Part *Part
+	// Target is where the job imports, taken when it is approved or when
+	// auto-import decides to rip it (decision D104); "" before then.
+	Target Target
 
 	// Why the job is waiting in NeedsYou, or why it failed, in one sentence
 	// for the UI.
@@ -59,6 +62,35 @@ type Movie struct {
 	// (TMDb's), or 0 when unknown. A main title well under it suggests the
 	// disc holds one part of the film (decision D75).
 	Runtime int `json:"runtime,omitempty"`
+}
+
+// Target is an import target (decision D96).
+type Target string
+
+const (
+	TargetRadarr  Target = "radarr"  // Radarr's Manual Import
+	TargetLibrary Target = "library" // Discern renames and moves the file
+)
+
+// Name is the target as the pages name it: "Radarr" or "Library".
+func (t Target) Name() string {
+	switch t {
+	case TargetRadarr:
+		return "Radarr"
+	case TargetLibrary:
+		return "Library"
+	}
+	return string(t)
+}
+
+// Validate refuses a target that isn't one of the two. "" is refused too:
+// a job with no target can't import.
+func (t Target) Validate() error {
+	switch t {
+	case TargetRadarr, TargetLibrary:
+		return nil
+	}
+	return fmt.Errorf("import target %q isn't radarr or library", string(t))
 }
 
 // Name is the movie's title with its year, "Alien (1979)", or the title
@@ -115,6 +147,10 @@ type Selection struct {
 	Agreed *bool `json:"agreed,omitempty"`
 	// Wait says why auto-import, on or on trial, didn't act on this disc.
 	Wait string `json:"wait,omitempty"`
+	// Has says the import target already has the film, checked before the
+	// rip whatever the auto-import mode (decision D105): "Radarr already
+	// has Alien (1979)". Empty when it doesn't, or couldn't be asked.
+	Has string `json:"has,omitempty"`
 }
 
 // Strategy is a rip strategy (DESIGN section 9.3, decision D11).

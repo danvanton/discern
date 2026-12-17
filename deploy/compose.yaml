@@ -38,8 +38,12 @@ services:
       # Staging and the library are on the same filesystem (one mount below),
       # so Radarr's import is an instant rename, not a copy of the whole rip.
       DISCERN_STAGING_DIR: /data/media/.discern-staging
+      # The library folder: Discern checks the filesystem with it, and it is
+      # where the Library target (chosen on the Settings page) puts films.
       DISCERN_LIBRARY_DIR: /data/media/Movies
 
+      # Radarr is optional: leave out all three DISCERN_RADARR_ settings to
+      # use the Library target alone.
       DISCERN_RADARR_URL: http://radarr:7878 # CHANGE
       DISCERN_RADARR_API_KEY_FILE: /run/secrets/radarr_api_key
       # As Radarr sees it. Mount the media folder at the same path Radarr

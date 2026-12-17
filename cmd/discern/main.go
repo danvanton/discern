@@ -28,6 +28,7 @@ import (
 	"github.com/danvanton/discern/internal/makemkv/install"
 	"github.com/danvanton/discern/internal/poster"
 	"github.com/danvanton/discern/internal/radarr"
+	"github.com/danvanton/discern/internal/samefs"
 	"github.com/danvanton/discern/internal/steps"
 	"github.com/danvanton/discern/internal/store"
 	"github.com/danvanton/discern/internal/web"
@@ -36,18 +37,19 @@ import (
 // checkStagingFilesystem warns when staging and the library are on different
 // filesystems. Then Radarr's "move" is a full copy of every rip (tens of
 // gigabytes, possibly over the network) instead of an instant rename, and a
-// long copy can outlast the import timeout.
+// long copy can outlast the import timeout. The Library target refuses to
+// run then (decision D101): the Settings page and /readyz say why.
 func checkStagingFilesystem(log *slog.Logger, staging, library string) {
 	if library == "" {
 		log.Info("DISCERN_LIBRARY_DIR is not set, so Discern can't check that staging and the library share a filesystem")
 		return
 	}
-	same, err := sameFilesystem(staging, library)
+	same, err := samefs.Check(staging, library)
 	switch {
 	case err != nil:
 		log.Warn("could not compare the staging and library filesystems", "err", err)
 	case !same:
-		log.Warn("staging and the library are on different filesystems: every import will copy the whole rip instead of moving it",
+		log.Warn("staging and the library are on different filesystems: imports into Radarr copy the whole rip instead of moving it, and the Library target can't be used",
 			"staging", staging, "library", library)
 	}
 }
@@ -141,17 +143,27 @@ func run(log *slog.Logger) error {
 	}
 	defer st.Close()
 
-	rc, err := radarr.New(cfg.RadarrURL, cfg.RadarrAPIKey)
-	if err != nil {
-		return err
+	// The import targets set up (decisions D96, D97): either may be absent.
+	var (
+		rc  *radarr.Client
+		imp *importer.Radarr
+		lib *importer.Library
+	)
+	if cfg.HasRadarr() {
+		if rc, err = radarr.New(cfg.RadarrURL, cfg.RadarrAPIKey); err != nil {
+			return err
+		}
+		imp, err = importer.NewRadarr(rc, importer.RadarrConfig{
+			RootFolder:     cfg.RadarrRootFolder,
+			QualityProfile: cfg.RadarrQualityProfile,
+			Staging:        importer.PathMap{Local: cfg.StagingDir, Remote: cfg.RadarrStagingDir},
+		})
+		if err != nil {
+			return err
+		}
 	}
-	imp, err := importer.NewRadarr(rc, importer.RadarrConfig{
-		RootFolder:     cfg.RadarrRootFolder,
-		QualityProfile: cfg.RadarrQualityProfile,
-		Staging:        importer.PathMap{Local: cfg.StagingDir, Remote: cfg.RadarrStagingDir},
-	})
-	if err != nil {
-		return err
+	if cfg.LibraryDir != "" {
+		lib = &importer.Library{Dir: cfg.LibraryDir, Log: log}
 	}
 	makemkvcon, makemkvSettings, err := setUpMakeMKV(ctx, log, cfg)
 	if err != nil {
@@ -165,7 +177,7 @@ func run(log *slog.Logger) error {
 	}
 	runner := makemkv.NewRunner(makemkvcon)
 	tracker := drive.NewTracker()
-	jobSteps := steps.New(runner, imp)
+	jobSteps := steps.New(runner, imp, lib)
 	jobSteps.Tray = tracker
 	jobSteps.Log = log
 	jobSteps.WaitReady = func(ctx context.Context, d string) error {
@@ -182,6 +194,13 @@ func run(log *slog.Logger) error {
 
 	a := app.New(ctx, st, engine, rc, log)
 	a.Drives, a.MakeMKVCon = cfg.Drives, makemkvcon
+	// A job takes the target chosen on the Settings page when it is approved
+	// (decision D104), and not for a film the target already has (D105).
+	a.LibraryDir, a.StagingDir, a.SameFilesystem = cfg.LibraryDir, cfg.StagingDir, samefs.Check
+	engine.Target, engine.Has = a.Target, jobSteps.Has
+	if lib != nil {
+		lib.Naming = a.Naming
+	}
 	// Whether to eject is on the Settings page now (decision D25).
 	a.Eject = drive.Eject
 	// DISCERN_EJECT is gone, but its value is kept once: it becomes the
@@ -216,10 +235,12 @@ func run(log *slog.Logger) error {
 		// The Backup + remux strategy builds its MKVs with it too (D64-D70).
 		jobSteps.Mkvmerge = bin
 		jobSteps.Languages = a.Languages
-		imp.Log = log
-		imp.AudioLanguages = func(ctx context.Context, file string) ([]string, error) {
-			t, err := tracks(ctx, file)
-			return t.AudioLanguages, err
+		if imp != nil {
+			imp.Log = log
+			imp.AudioLanguages = func(ctx context.Context, file string) ([]string, error) {
+				t, err := tracks(ctx, file)
+				return t.AudioLanguages, err
+			}
 		}
 	} else {
 		log.Warn("mkvmerge not found: rips are checked by size only, not for missing audio, Radarr isn't told their languages, and a stalled rip can't fall back to backup + remux")

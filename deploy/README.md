@@ -32,7 +32,7 @@ The container needs no `--privileged` and no extra capabilities: only the two de
 ## Folders
 
 - **`/config`**: the database, the installed MakeMKV and its settings, including the key, the movie posters (`/config/posters`, about 30 KB each), TheDiscDB's index (`/config/discdb`) and any stalled rip's diagnostics (`/config/diagnostics`). Back it up; the posters and the index can be left out, they are fetched again.
-- **Staging and the library on one filesystem.** Mount the folder that holds both, and set `DISCERN_STAGING_DIR` inside it. Radarr then imports with a rename instead of copying tens of gigabytes. Set `DISCERN_LIBRARY_DIR` too, and Discern warns at start-up if the two are on different filesystems.
+- **Staging and the library on one filesystem.** Mount the folder that holds both, and set `DISCERN_STAGING_DIR` inside it. Radarr then imports with a rename instead of copying tens of gigabytes. Set `DISCERN_LIBRARY_DIR` too, and Discern warns at start-up if the two are on different filesystems. The Library target (no Radarr) needs this: it moves each rip into the library with a rename, and refuses to run when the two are on different filesystems.
 - **The same paths as Radarr.** If Discern mounts the media folder at the same path as Radarr's container does, Radarr finds staging without extra settings. Otherwise set `DISCERN_RADARR_STAGING_DIR` to staging as Radarr sees it.
 - **The user** (`user:`) should be the owner of the media folders, the same one Radarr uses, so Radarr can move the rips.
 

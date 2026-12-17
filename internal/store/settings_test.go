@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/settings"
 )
 
@@ -22,7 +23,7 @@ func TestSettingsStartAtTheirDefaults(t *testing.T) {
 func TestSettingsSaveAndReadBack(t *testing.T) {
 	ctx := context.Background()
 	s, _ := openTest(t)
-	want := settings.Settings{Eject: false, AutoImport: settings.AutoOn, Languages: &settings.Languages{
+	want := settings.Settings{Eject: false, AutoImport: settings.AutoOn, Target: jobs.TargetLibrary, Naming: settings.NamingJellyfin, Languages: &settings.Languages{
 		Audio: []string{"eng", "fre"}, Subtitles: []string{"eng"}, ForcedOnly: true,
 	}}
 	if err := s.SaveSettings(ctx, want); err != nil {
@@ -33,13 +34,20 @@ func TestSettingsSaveAndReadBack(t *testing.T) {
 		t.Fatalf("Settings = %+v, %v; want %+v", got, err, want)
 	}
 
-	// Clearing the languages brings back MakeMKV's own default.
-	want.Languages = nil
+	// Clearing the languages brings back MakeMKV's own default, and
+	// clearing the target lets the app pick one again.
+	want.Languages, want.Target = nil, ""
 	if err := s.SaveSettings(ctx, want); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.Settings(ctx); err != nil || got.Languages != nil {
-		t.Fatalf("Settings = %+v, %v; want no languages", got, err)
+	if got, err := s.Settings(ctx); err != nil || got.Languages != nil || got.Target != "" {
+		t.Fatalf("Settings = %+v, %v; want no languages and no target", got, err)
+	}
+	// A target or a preset this version doesn't know isn't saved.
+	for _, bad := range []settings.Settings{{Target: "plex"}, {Naming: "emby"}} {
+		if err := s.SaveSettings(ctx, bad); err == nil {
+			t.Errorf("saved %+v", bad)
+		}
 	}
 }
 

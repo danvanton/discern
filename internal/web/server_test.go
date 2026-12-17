@@ -56,6 +56,8 @@ type fakeBackend struct {
 	bundles       map[string]string // diagnostics bundle name → folder
 	discIndex     *discdb.Index
 	part          *jobs.Part // the part the last approval gave
+	targets       []app.TargetOption
+	targetErr     error
 }
 
 func newBackend() *fakeBackend {
@@ -217,6 +219,26 @@ func (f *fakeBackend) ScanProgress(d string) (makemkv.ScanProgress, bool) {
 func (f *fakeBackend) DriveState(d string) drive.State { return f.trays[d] }
 
 func (f *fakeBackend) DiscIndex() *discdb.Index { return f.discIndex }
+
+func (f *fakeBackend) TargetOptions() []app.TargetOption {
+	if f.targets == nil {
+		return []app.TargetOption{{Target: jobs.TargetRadarr, Ready: true}, {Target: jobs.TargetLibrary, Why: "there is no library folder: set DISCERN_LIBRARY_DIR"}}
+	}
+	return f.targets
+}
+func (f *fakeBackend) CurrentTarget(st settings.Settings) jobs.Target {
+	if st.Target != "" {
+		return st.Target
+	}
+	return jobs.TargetRadarr
+}
+func (f *fakeBackend) Target(context.Context) (jobs.Target, error) {
+	if f.targetErr != nil {
+		return "", f.targetErr
+	}
+	st, _ := f.Settings(context.Background())
+	return f.CurrentTarget(st), nil
+}
 
 func (f *fakeBackend) TrialTally(context.Context) (jobs.TrialTally, error) { return f.trial, nil }
 
@@ -514,7 +536,7 @@ func TestFailurePage(t *testing.T) {
 
 	// A kind named by its step, and an old failure with no kind recorded.
 	b.jobs[3].Failure = &jobs.Failure{Kind: "import"}
-	if _, body := get(t, srv, "/jobs/3"); !strings.Contains(body, "Radarr couldn&#39;t import the rip.") || strings.Contains(body, "diagnostics.zip") {
+	if _, body := get(t, srv, "/jobs/3"); !strings.Contains(body, "The import failed.") || strings.Contains(body, "diagnostics.zip") {
 		t.Error("an import failure isn't explained, or offers diagnostics it doesn't have")
 	}
 	b.jobs[3].Failure = nil
@@ -1530,6 +1552,7 @@ func TestDashboardShowsAJoiningSet(t *testing.T) {
 func TestJobPageHasThePoster(t *testing.T) {
 	b := newBackend()
 	b.jobs[4].Movie = &jobs.Movie{TMDbID: 603, Title: "The Matrix", Year: 1999}
+	b.jobs[4].Target = jobs.TargetRadarr
 	b.posters = map[int]string{603: "/nowhere/603.w780.jpg"}
 	srv := newServer(t, b)
 
@@ -1636,5 +1659,78 @@ func TestSettingsAndLoginLook(t *testing.T) {
 	}
 	if strings.Contains(body, "/posters/") || strings.Contains(body, `class="arc"`) {
 		t.Error("the login page shows a poster or a scan's progress")
+	}
+}
+
+// The Settings page offers both import targets, greys out one that isn't
+// ready with the reason, and saves the choice and the naming preset
+// (decisions D96, D99).
+func TestSettingsImportTarget(t *testing.T) {
+	b := newBackend()
+	srv := newServer(t, b)
+	_, body := get(t, srv, "/settings")
+	for _, want := range []string{
+		`name="target" value="radarr" id="target-radarr" checked`,
+		`name="target" value="library" id="target-library"  disabled>`,
+		`Not ready: there is no library folder: set DISCERN_LIBRARY_DIR.`,
+		`name="naming" value="plex" checked`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("settings page is missing %q", want)
+		}
+	}
+	b.targets = []app.TargetOption{{Target: jobs.TargetRadarr, Ready: true}, {Target: jobs.TargetLibrary, Ready: true}}
+	resp, _ := do(t, srv, "POST", "/settings", url.Values{"target": {"library"}, "naming": {"jellyfin"}, "auto_import": {"off"}, "languages": {"default"}},
+		true, map[string]string{"Origin": srv.URL})
+	if resp.StatusCode != http.StatusSeeOther || b.settings == nil || b.settings.Target != jobs.TargetLibrary || b.settings.Naming != settings.NamingJellyfin {
+		t.Fatalf("status %d, saved %+v", resp.StatusCode, b.settings)
+	}
+	if _, body := get(t, srv, "/settings"); !strings.Contains(body, `value="library" id="target-library" checked`) ||
+		!strings.Contains(body, `name="naming" value="jellyfin" checked`) {
+		t.Error("the saved choice isn't shown")
+	}
+}
+
+// The review page says where the rip will go, warns when the target already
+// has the film (decision D105), and says why nothing can be approved when no
+// target is ready.
+func TestReviewShowsTheTarget(t *testing.T) {
+	b := newBackend()
+	srv := newServer(t, b)
+	id := "1"
+	if _, body := get(t, srv, "/jobs/"+id); !strings.Contains(body, "Goes into Radarr") {
+		t.Error("the review page doesn't say where the rip goes")
+	}
+	b.settings = &settings.Settings{Target: jobs.TargetLibrary}
+	j := b.jobs[1]
+	j.Selection = &jobs.Selection{Confidence: jobs.High, Reason: "known disc", Has: "the library already has The Matrix (1999)"}
+	_, body := get(t, srv, "/jobs/"+id)
+	for _, want := range []string{"Goes into your library folder", "The library already has The Matrix (1999). Discern never replaces a film"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("review page is missing %q", want)
+		}
+	}
+	b.targetErr = errors.New("staging and the library are on different filesystems")
+	if _, body := get(t, srv, "/jobs/"+id); !strings.Contains(body, "Nothing can be approved now: Staging and the library are on different filesystems.") {
+		t.Error("a target that isn't ready isn't explained")
+	}
+}
+
+// A library job's labels and import step name the library.
+func TestLibraryJobLabels(t *testing.T) {
+	j := &jobs.Job{State: jobs.Done, Target: jobs.TargetLibrary}
+	if got := doing(j); got != "In the library" {
+		t.Errorf("done: %q", got)
+	}
+	j.State = jobs.Importing
+	if got := doing(j); got != "Moving into the library" {
+		t.Errorf("importing: %q", got)
+	}
+	steps := stepsFor(j, nil, time.Now())
+	if last := steps[len(steps)-1]; last.Name != "Move into the library" || last.State != "now" {
+		t.Errorf("last step %+v", last)
+	}
+	if steps := stepsFor(&jobs.Job{State: jobs.NeedsYou}, nil, time.Now()); steps[len(steps)-1].Name != "Import" {
+		t.Errorf("before approval the step is %q", steps[len(steps)-1].Name)
 	}
 }

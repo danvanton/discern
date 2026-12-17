@@ -34,8 +34,18 @@ import (
 type App struct {
 	store  *store.Store
 	engine *jobs.Engine
-	radarr *radarr.Client
+	radarr *radarr.Client // nil when Radarr isn't set up
 	log    *slog.Logger
+
+	// LibraryDir is the Library target's folder, "" when it isn't set up;
+	// StagingDir is where rips wait. They must share a filesystem for the
+	// Library target (decision D101), which SameFilesystem checks
+	// (samefs.Check; tests replace it).
+	LibraryDir, StagingDir string
+	SameFilesystem         func(a, b string) (bool, error)
+	// When the library check last passed; kept a minute (libraryReady).
+	libMu sync.Mutex
+	libOK time.Time
 
 	// Drives are the device paths Discern manages.
 	Drives []string
@@ -458,6 +468,10 @@ func (a *App) fetchPoster(m *jobs.Movie) {
 	}()
 }
 
+// errNoSearch is the movie search's answer without Radarr. (TMDb's search
+// and TheDiscDB's film list come next: decision D98.)
+var errNoSearch = errors.New("there is no movie search without Radarr yet")
+
 // Limits on the review page's movie search (decision D33).
 const (
 	maxSearchTerm    = 100 // characters, as for the disc's own name
@@ -477,6 +491,9 @@ func (a *App) SearchMovies(ctx context.Context, term string) ([]jobs.Movie, erro
 	}
 	if utf8.RuneCountInString(term) > maxSearchTerm {
 		return nil, fmt.Errorf("the search is over %d characters", maxSearchTerm)
+	}
+	if a.radarr == nil {
+		return nil, errNoSearch
 	}
 	found, err := a.radarr.Lookup(ctx, term)
 	if err != nil {
@@ -515,6 +532,9 @@ func (a *App) SearchMovies(ctx context.Context, term string) ([]jobs.Movie, erro
 // PosterURL is the poster's address according to Radarr's lookup, for
 // poster.Cache.
 func (a *App) PosterURL(ctx context.Context, tmdbID int) (string, error) {
+	if a.radarr == nil {
+		return "", errNoSearch
+	}
 	m, err := a.radarr.LookupTMDb(ctx, tmdbID)
 	if err != nil {
 		return "", err
@@ -656,6 +676,9 @@ func (a *App) SetJobs(ctx context.Context, set int64) ([]*jobs.Job, error) {
 // LookupMovie finds a movie by TMDb id, for the user correcting an
 // identification.
 func (a *App) LookupMovie(ctx context.Context, tmdbID int) (*jobs.Movie, error) {
+	if a.radarr == nil {
+		return nil, errNoSearch
+	}
 	m, err := a.radarr.LookupTMDb(ctx, tmdbID)
 	if err != nil {
 		return nil, err
@@ -698,10 +721,24 @@ func (a *App) Health(ctx context.Context) []Check {
 	} else {
 		out = append(out, Check{"makemkvcon", true, p})
 	}
-	if s, err := a.radarr.SystemStatus(ctx); err != nil {
-		out = append(out, Check{"radarr", false, err.Error()})
-	} else {
-		out = append(out, Check{"radarr", true, "version " + s.Version})
+	// Each import target set up is checked (decision D96).
+	if a.radarr != nil {
+		if s, err := a.radarr.SystemStatus(ctx); err != nil {
+			out = append(out, Check{"radarr", false, err.Error()})
+		} else {
+			out = append(out, Check{"radarr", true, "version " + s.Version})
+		}
+	}
+	// The library only while it is where rips go: a folder set up only for
+	// the filesystem check, or for later, doesn't make Discern unready.
+	// (Radarr is checked whenever it is set up: it is the movie search
+	// for either target, decision D98.)
+	if st, err := a.store.Settings(ctx); err == nil && a.LibraryDir != "" && a.targetOf(st) == jobs.TargetLibrary {
+		if err := a.libraryReady(); err != nil {
+			out = append(out, Check{"library", false, err.Error()})
+		} else {
+			out = append(out, Check{"library", true, a.LibraryDir})
+		}
 	}
 	return out
 }
@@ -723,6 +760,7 @@ func (a *App) knows(drive string) bool {
 func (a *App) ConnectSelect(s *steps.Steps) {
 	s.Index = a.DiscIndex
 	s.AutoImport = a.AutoImportMode
+	s.Target = a.Target
 }
 
 // AutoImportMode is the Settings page's auto-import mode, for the select
@@ -742,10 +780,30 @@ func (a *App) Settings(ctx context.Context) (settings.Settings, error) { return 
 
 // SaveSettings checks and saves the Settings page. The language choice
 // reaches MakeMKV at the next rip.
+//
+// A newly chosen import target must be ready (decision D96); the one the
+// saved settings already choose is kept even when it isn't, so the rest of
+// the page can still be saved while, say, the library's mount is fixed.
+// With no target saved, the page shows the one set up as chosen; posting
+// that back keeps it unsaved, so setting up Radarr later still makes it
+// the default.
 func (a *App) SaveSettings(ctx context.Context, st settings.Settings) error {
 	if st.Languages != nil {
 		if err := st.Languages.Validate(); err != nil {
 			return err
+		}
+	}
+	if err := st.Naming.Validate(); err != nil {
+		return err
+	}
+	if st.Target != "" {
+		saved, err := a.store.Settings(ctx)
+		if err == nil && saved.Target == "" && st.Target == a.targetOf(saved) {
+			st.Target = ""
+		} else if err != nil || saved.Target != st.Target {
+			if err := a.TargetReady(st.Target); err != nil {
+				return fmt.Errorf("%s can't be chosen: %w", st.Target.Name(), err)
+			}
 		}
 	}
 	return a.store.SaveSettings(ctx, st)

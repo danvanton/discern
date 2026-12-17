@@ -137,7 +137,7 @@ var stepList = []struct {
 	// A part of a set waits for the other discs, and the last joins them,
 	// after its check (decisions D76, D81).
 	{"Check the rip", []jobs.State{jobs.Verifying, jobs.WaitingForSet, jobs.Joining}, jobs.Verifying},
-	{"Import to Radarr", []jobs.State{jobs.Importing}, jobs.Importing},
+	{"Import", []jobs.State{jobs.Importing}, jobs.Importing}, // named by the job's target
 }
 
 // stepsFor lists the steps, marking the current one, or the one that
@@ -170,6 +170,9 @@ func stepsFor(j *jobs.Job, events []jobs.Event, now time.Time) []step {
 	var out []step
 	for i, s := range stepList {
 		st := step{Name: s.name, State: "next"}
+		if s.timed == jobs.Importing {
+			st.Name = importStep(j.Target)
+		}
 		switch {
 		case i < current:
 			st.State = "done"

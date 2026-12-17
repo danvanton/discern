@@ -1,15 +1,17 @@
 //go:build unix
 
-package main
+// Package samefs tells whether two folders are on one filesystem, so a move
+// between them is a rename (decision D101).
+package samefs
 
 import (
 	"fmt"
 	"syscall"
 )
 
-// sameFilesystem reports whether two paths live on the same filesystem: the
+// Check reports whether two paths live on the same filesystem: the
 // same device id, which is what makes a move between them a rename.
-func sameFilesystem(a, b string) (bool, error) {
+func Check(a, b string) (bool, error) {
 	var sa, sb syscall.Stat_t
 	if err := syscall.Stat(a, &sa); err != nil {
 		return false, fmt.Errorf("%s: %w", a, err)

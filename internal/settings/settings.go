@@ -6,6 +6,7 @@ package settings
 import (
 	"fmt"
 
+	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/lang"
 )
 
@@ -19,6 +20,39 @@ type Settings struct {
 	// AutoImport says whether a sure choice is ripped without asking
 	// (decisions D60-D63).
 	AutoImport AutoImport
+	// Target is where new jobs import (decision D96); "" until one is
+	// saved, when the app picks the one set up (Radarr if both are).
+	Target jobs.Target
+	// Naming is the Library target's naming preset (decision D99); "" is
+	// Plex.
+	Naming Naming
+}
+
+// Naming is the Library target's naming preset (decision D99).
+type Naming string
+
+const (
+	// NamingPlex names a film "Title (Year) {tmdb-123}". The default.
+	NamingPlex Naming = "plex"
+	// NamingJellyfin names it "Title (Year) [tmdbid-123]".
+	NamingJellyfin Naming = "jellyfin"
+)
+
+// Validate refuses a preset that isn't one of the two; "" is Plex.
+func (n Naming) Validate() error {
+	switch n {
+	case "", NamingPlex, NamingJellyfin:
+		return nil
+	}
+	return fmt.Errorf("naming %q isn't plex or jellyfin", string(n))
+}
+
+// Or returns n, or Plex when n is unset.
+func (n Naming) Or() Naming {
+	if n == "" {
+		return NamingPlex
+	}
+	return n
 }
 
 // AutoImport is the Settings page's auto-import mode (decision D63).

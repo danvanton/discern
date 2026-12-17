@@ -175,6 +175,7 @@
   <input type="hidden" name="tmdb_id" value="{{if $rv.Movie}}{{$rv.Movie}}{{end}}">
   <h2 class="visually-hidden">Titles to rip</h2>
   {{with $rv.Decision}}
+  {{with .Has}}<p class="alert" role="alert">{{sentence .}} Discern never replaces a film, so a rip of this disc couldn't be imported. Move the other copy away first, or choose another movie.</p>{{end}}
   <div class="decision">
     <p class="small"><span class="badge {{.Class}}">{{.Badge}}</span>{{with .Summary}} {{sentence .}}{{end}}</p>
     {{with .Holds}}<ul class="holds">{{range .}}<li>{{sentence .}}</li>{{end}}</ul>{{end}}
@@ -183,6 +184,8 @@
   {{else}}{{if and .Job.Note (ne (print .Job.Strategy) "backup")}}<p class="muted small">Suggested because {{.Job.Note}}.</p>{{end}}{{end}}
   {{range $rv.Groups.Main}}{{template "titlerow" .}}{{else}}<p class="muted small">No title is chosen yet: tick the movie under the other titles.</p>{{end}}
 
+  {{with $rv.TargetProblem}}<p class="alert" role="alert">Nothing can be approved now: {{sentence .}} Check the Settings page.</p>
+  {{else}}<p class="muted small target">Goes into {{if eq (print $rv.Target) "library"}}your library folder{{else}}Radarr{{end}} (<a href="/settings">change</a>).</p>{{end}}
   {{if eq (print .Job.Strategy) "backup"}}<button type="submit" name="strategy" value="direct" class="primary">Rip directly</button>
   {{else}}<button type="submit" class="primary">Rip and import</button>{{end}}
 

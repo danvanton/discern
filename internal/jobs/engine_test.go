@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -905,4 +906,76 @@ func (f *fakeSteps) Join(_ context.Context, _ *jobs.Job, partDirs []string, out 
 	}
 	os.MkdirAll(out, 0o755)
 	return os.WriteFile(filepath.Join(out, "Joined_t00.mkv"), []byte("joined"), 0o644)
+}
+
+// A job takes the import target when it is approved, and keeps it; a
+// target that isn't ready, or that already has the film, refuses the
+// approval before anything is ripped (decisions D104, D105).
+func TestApproveTakesTheTarget(t *testing.T) {
+	e := newEnv(t, &fakeSteps{auto: false})
+	movie := &jobs.Movie{TMDbID: 348, Title: "Alien", Year: 1979}
+	var (
+		target    = jobs.TargetLibrary
+		targetErr error
+		has       string
+		hasErr    error
+	)
+	e.engine.Target = func(context.Context) (jobs.Target, error) { return target, targetErr }
+	e.engine.Has = func(_ context.Context, got jobs.Target, m jobs.Movie) (string, error) {
+		if got != target || m.TMDbID != 348 {
+			t.Errorf("Has asked %s about %+v", got, m)
+		}
+		return has, hasErr
+	}
+	j, _ := e.store.CreateJob(ctx, "/dev/sr0")
+	e.engine.Run(ctx, j.ID)
+
+	targetErr = errors.New("staging and the library are on different filesystems")
+	if err := e.engine.Approve(ctx, j.ID, []int{0}, movie, nil, jobs.Direct, nil); err == nil || !strings.Contains(err.Error(), "different filesystems") {
+		t.Errorf("a target that isn't ready: %v", err)
+	}
+	targetErr, has = nil, "the library already has Alien (1979)"
+	if err := e.engine.Approve(ctx, j.ID, []int{0}, movie, nil, jobs.Direct, nil); !errors.Is(err, jobs.ErrTargetHasMovie) || err.Error() != "the library already has Alien (1979)" {
+		t.Errorf("a film the target has: %v", err)
+	}
+	has, hasErr = "", errors.New("permission denied")
+	if err := e.engine.Approve(ctx, j.ID, []int{0}, movie, nil, jobs.Direct, nil); err == nil {
+		t.Error("approved though the target couldn't be asked")
+	}
+	if got, _ := e.store.Job(ctx, j.ID); got.State != jobs.NeedsYou || got.Target != "" {
+		t.Fatalf("refused approvals changed the job: %s, target %q", got.State, got.Target)
+	}
+	hasErr = nil
+	if err := e.engine.Approve(ctx, j.ID, []int{0}, movie, nil, jobs.Direct, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A switch afterwards doesn't move the job.
+	target = jobs.TargetRadarr
+	e.engine.Run(ctx, j.ID)
+	if got, _ := e.store.Job(ctx, j.ID); got.Target != jobs.TargetLibrary || got.State != jobs.Done {
+		t.Errorf("job ended %s with target %q, want done with library", got.State, got.Target)
+	}
+}
+
+// Auto-import takes the target too; one that isn't ready leaves the job
+// waiting instead of ripping.
+func TestAutoImportTakesTheTarget(t *testing.T) {
+	for _, ready := range []bool{true, false} {
+		e := newEnv(t, &fakeSteps{auto: true, selMovie: &jobs.Movie{TMDbID: 348, Title: "Alien", Year: 1979}})
+		e.engine.Target = func(context.Context) (jobs.Target, error) {
+			if !ready {
+				return "", errors.New("no library folder")
+			}
+			return jobs.TargetLibrary, nil
+		}
+		j, _ := e.store.CreateJob(ctx, "/dev/sr0")
+		e.engine.Run(ctx, j.ID)
+		got, _ := e.store.Job(ctx, j.ID)
+		switch {
+		case ready && (got.State != jobs.Done || got.Target != jobs.TargetLibrary):
+			t.Errorf("ready: %s, target %q", got.State, got.Target)
+		case !ready && (got.State != jobs.NeedsYou || !strings.Contains(got.Note, "no library folder")):
+			t.Errorf("not ready: %s, note %q", got.State, got.Note)
+		}
+	}
 }

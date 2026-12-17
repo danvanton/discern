@@ -171,8 +171,14 @@ func doing(j *jobs.Job) string {
 	case jobs.Joining:
 		return fmt.Sprintf("Joining the discs %d%%", int(j.Progress*100+0.5))
 	case jobs.Importing:
+		if j.Target == jobs.TargetLibrary {
+			return "Moving into the library"
+		}
 		return "Importing to Radarr"
 	case jobs.Done:
+		if j.Target == jobs.TargetLibrary {
+			return "In the library"
+		}
 		return "In Radarr"
 	case jobs.Failed:
 		return "Failed"
@@ -180,6 +186,18 @@ func doing(j *jobs.Job) string {
 		return "Cancelled"
 	}
 	return stateLabel(j.State)
+}
+
+// importStep names the job's import step by its target (decision D104):
+// a job takes its target when it is approved, so before that it is plain.
+func importStep(t jobs.Target) string {
+	switch t {
+	case jobs.TargetLibrary:
+		return "Move into the library"
+	case jobs.TargetRadarr:
+		return "Import to Radarr"
+	}
+	return "Import"
 }
 
 // trayLabel says what an idle drive's tray is doing.

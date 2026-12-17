@@ -38,6 +38,10 @@ type review struct {
 	DiscDBAgrees bool
 	// Part is the "Part _ of _" control (decision D75).
 	Part partForm
+	// Target is where the rip will go once approved (decision D104), or
+	// TargetProblem why no target can take it now.
+	Target        jobs.Target
+	TargetProblem string
 }
 
 // partForm is the review page's "Part _ of _" (decision D75): the job's part,
@@ -79,13 +83,15 @@ type decisionView struct {
 	// Auto is what auto-import made of the disc, when it is on or on
 	// trial (decisions D60-D62).
 	Auto string
+	// Has says the import target already has the film (decision D105).
+	Has string
 }
 
 func viewDecision(sel *jobs.Selection) *decisionView {
 	if sel == nil {
 		return nil
 	}
-	v := &decisionView{Holds: sel.Holds, Reasons: sel.Reasons}
+	v := &decisionView{Holds: sel.Holds, Reasons: sel.Reasons, Has: sel.Has}
 	switch sel.Confidence {
 	case jobs.High:
 		v.Badge, v.Class = "Known disc", "ok"
@@ -100,7 +106,7 @@ func viewDecision(sel *jobs.Selection) *decisionView {
 	switch {
 	case sel.Trial:
 		v.Auto = "Trial: Discern would have ripped the ticked title on its own."
-	case sel.Wait != "":
+	case sel.Wait != "" && sel.Wait != sel.Has: // Has is shown on its own
 		v.Auto = "Not ripped on its own: " + sel.Wait + "."
 	}
 	return v
@@ -339,6 +345,11 @@ func (s *server) reviewFor(ctx context.Context, j *jobs.Job, pick int, q string)
 	st, err := s.b.Settings(ctx)
 	rv := review{Groups: groupTitles(j), Decision: viewDecision(j.Selection), Langs: langChoiceFor(j, st.Languages)}
 	rv.Langs.Unreadable = err != nil
+	if t, err := s.b.Target(ctx); err != nil {
+		rv.TargetProblem = err.Error()
+	} else {
+		rv.Target = t
+	}
 	if j.Selection != nil && j.Selection.Movie != nil {
 		if j.Movie != nil && j.Movie.TMDbID == j.Selection.Movie.TMDbID {
 			rv.DiscDBAgrees = true

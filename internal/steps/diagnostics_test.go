@@ -17,7 +17,7 @@ import (
 // A stalled rip's evidence is saved as a bundle, and the error says where
 // (decision D37); other errors pass through untouched.
 func TestSaveDiagnostics(t *testing.T) {
-	s := New(nil, nil)
+	s := New(nil, nil, nil)
 	s.Diagnostics = t.TempDir()
 	stall := &makemkv.WatchdogError{Verdict: makemkv.Stalled, Evidence: &makemkv.Evidence{
 		Verdict: makemkv.Stalled, At: time.Now(), Reason: "output stood still at 640.0 MiB",
@@ -69,7 +69,7 @@ func TestATrackReadFailureIsAPlainVerifyFailure(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "Movie_t00.mkv"), make([]byte, 950), 0o644)
 	j := &jobs.Job{Titles: []int{0}, Disc: &makemkv.Disc{Titles: []makemkv.Title{{Index: 0, SizeBytes: 1000, OutputFile: "Movie_t00.mkv"}}}}
-	s := New(nil, nil)
+	s := New(nil, nil, nil)
 	s.Tracks = func(context.Context, string) (FileTracks, error) {
 		return FileTracks{}, errors.New("mkvmerge timed out")
 	}
@@ -83,7 +83,7 @@ func TestATrackReadFailureIsAPlainVerifyFailure(t *testing.T) {
 // written: a bundle shared in a bug report mustn't carry it.
 func TestDiagnosticsLeaveOutTheKey(t *testing.T) {
 	const key = "T-zXc9pretendkeyAbCdEf0123456789"
-	s := New(nil, nil)
+	s := New(nil, nil, nil)
 	s.Diagnostics, s.Secrets = t.TempDir(), []string{key, ""}
 	stall := &makemkv.WatchdogError{Verdict: makemkv.Stalled, Evidence: &makemkv.Evidence{
 		Verdict: makemkv.Stalled, At: time.Now(), Reason: "stalled",

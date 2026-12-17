@@ -24,16 +24,17 @@ type Failure struct {
 // FailKind method; any other error is named by its step ("scan", "check
 // disc", "rip", "verify", "import"...).
 const (
-	KindDiscChanged    = "disc-changed"    // ErrDiscChanged
-	KindScanIncomplete = "scan-incomplete" // makemkv.IncompleteScanError
-	KindMakeMKVExit    = "makemkv-exit"    // makemkv.ExitError
-	KindMakeMKVExpired = "makemkv-expired" // makemkv.ExitError with makemkv.MsgTooOld, no MsgKeyRemoved (D84)
-	KindRipStalled     = "rip-stalled"     // makemkv.WatchdogError, stalled
-	KindRipHung        = "rip-hung"        // makemkv.WatchdogError, hung
-	KindVerifySize     = "verify-size"     // the file isn't the size the scan gave
-	KindVerifyNoVideo  = "verify-no-video" // no video track, or not a video file
-	KindVerifyNoAudio  = "verify-no-audio" // no audio, though the title has some
-	KindVerifyLossless = "verify-lossless" // a kept language lost its lossless track
+	KindDiscChanged    = "disc-changed"       // ErrDiscChanged
+	KindScanIncomplete = "scan-incomplete"    // makemkv.IncompleteScanError
+	KindMakeMKVExit    = "makemkv-exit"       // makemkv.ExitError
+	KindMakeMKVExpired = "makemkv-expired"    // makemkv.ExitError with makemkv.MsgTooOld, no MsgKeyRemoved (D84)
+	KindRipStalled     = "rip-stalled"        // makemkv.WatchdogError, stalled
+	KindRipHung        = "rip-hung"           // makemkv.WatchdogError, hung
+	KindVerifySize     = "verify-size"        // the file isn't the size the scan gave
+	KindVerifyNoVideo  = "verify-no-video"    // no video track, or not a video file
+	KindVerifyNoAudio  = "verify-no-audio"    // no audio, though the title has some
+	KindVerifyLossless = "verify-lossless"    // a kept language lost its lossless track
+	KindInLibrary      = "already-in-library" // the import target already has the film (D105)
 )
 
 // Limits on what is kept: messages come from the disc, so they are bounded.

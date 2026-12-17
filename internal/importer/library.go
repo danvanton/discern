@@ -1,0 +1,229 @@
+package importer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/danvanton/discern/internal/jobs"
+	"github.com/danvanton/discern/internal/settings"
+)
+
+// Library is the Library target (decisions D96-D102): Discern names the
+// film's folder and file itself and moves the rip into the library folder,
+// for users without Radarr. The move is a rename, so staging and the
+// library must be on one filesystem (D101); a copy is never made.
+type Library struct {
+	// Dir is the library folder, as Discern sees it (DISCERN_LIBRARY_DIR).
+	Dir string
+	// Naming returns the Settings page's naming preset (decision D99).
+	Naming func(ctx context.Context) (settings.Naming, error)
+	// Log, if set, is told where each film went.
+	Log *slog.Logger
+}
+
+// InLibraryError is the import's refusal when the library already has the
+// film (decisions D100, D105): nothing is ever overwritten.
+type InLibraryError struct {
+	Movie  jobs.Movie
+	Folder string // the library's folder that holds it
+}
+
+func (e *InLibraryError) Error() string {
+	return fmt.Sprintf("the library already has %s, in %q; nothing was changed. Move that copy out of the library, then retry",
+		e.Movie.Name(), e.Folder)
+}
+
+// FailKind names the failure for the failure page.
+func (e *InLibraryError) FailKind() string { return jobs.KindInLibrary }
+
+// videoExts are the files that count as a film already in a folder.
+var videoExts = map[string]bool{
+	".mkv": true, ".mp4": true, ".m4v": true, ".avi": true, ".mov": true, ".wmv": true,
+	".m2ts": true, ".ts": true, ".mpg": true, ".mpeg": true, ".vob": true, ".webm": true, ".iso": true,
+}
+
+// Import moves the job's one MKV from dir into the library, under the name
+// LibraryName gives. Every step is safe to run again:
+//   - staging empty and the film's file in place, written after the job
+//     started, is an import that already happened (before a crash, say);
+//   - a library that already has the film (Has) refuses, as InLibraryError;
+//   - the move is one rename: the file is either fully in the library or
+//     still in staging.
+//
+// It then checks the file is in place with the size it had in staging.
+func (l *Library) Import(ctx context.Context, j *jobs.Job, dir string) error {
+	if j.Movie == nil {
+		return errors.New("the job has no movie to import as")
+	}
+	name, err := l.name(ctx, *j.Movie)
+	if err != nil {
+		return err
+	}
+	folder := filepath.Join(l.Dir, name)
+	final := filepath.Join(folder, name+".mkv")
+	if err := inside(l.Dir, final); err != nil {
+		return err
+	}
+	if fi, err := os.Stat(l.Dir); err != nil {
+		return fmt.Errorf("the library folder: %w", err)
+	} else if !fi.IsDir() {
+		return fmt.Errorf("the library folder %s isn't a folder", l.Dir)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.mkv"))
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(files) == 0:
+		// Imported before a crash or a failed check, or the rip is gone.
+		if fi, err := os.Stat(final); err == nil && fi.Mode().IsRegular() && !fi.ModTime().Before(j.CreatedAt) {
+			return nil
+		}
+		return fmt.Errorf("nothing to import: no .mkv in %s, and %s isn't in the library", dir, j.Movie.Name())
+	case len(files) > 1:
+		return fmt.Errorf("found %d files to import; this version imports one title per movie", len(files))
+	}
+	if has, err := l.Has(ctx, *j.Movie); err != nil {
+		return err
+	} else if has != "" {
+		return &InLibraryError{Movie: *j.Movie, Folder: has}
+	}
+	staged, err := os.Stat(files[0])
+	if err != nil {
+		return err
+	}
+
+	// The film's folder may exist without a video in it (a copy moved out
+	// by hand, say), but it must be a real folder: a link could point the
+	// rename outside the library.
+	switch fi, err := os.Lstat(folder); {
+	case errors.Is(err, os.ErrNotExist):
+		if err := os.Mkdir(folder, 0o755); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	case !fi.IsDir():
+		return fmt.Errorf("%s is in the way: it isn't a folder; nothing was changed", folder)
+	}
+	// Has found no video in the folder, but check the exact name again just
+	// before the rename, which would replace a file on Linux.
+	if _, err := os.Lstat(final); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s is already in the library; nothing was changed", final)
+	}
+	if err := os.Rename(files[0], final); err != nil {
+		var le *os.LinkError
+		if errors.As(err, &le) && crossDevice(le.Err) {
+			return fmt.Errorf("staging and the library are on different filesystems, so the rip can't be moved by a rename (decision D101); nothing was copied: %w", err)
+		}
+		return err
+	}
+	syncDir(folder)
+	syncDir(dir)
+
+	fi, err := os.Stat(final)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the film isn't where it was moved: %w", err)
+	case fi.Size() != staged.Size():
+		return fmt.Errorf("%s is %d bytes in the library but was %d in staging", final, fi.Size(), staged.Size())
+	}
+	if l.Log != nil {
+		l.Log.Info("moved into the library", "job", j.ID, "file", final, "bytes", fi.Size())
+	}
+	return nil
+}
+
+// Has returns the library's folder that already holds the film, or "" when
+// none does (decision D107): a folder at the top of the library with a video
+// file in it, whose name has the film's id tag in either preset's form, or
+// is the film's own folder name. An empty folder doesn't count, so a folder
+// left by an import that stopped halfway doesn't block the retry.
+func (l *Library) Has(ctx context.Context, m jobs.Movie) (string, error) {
+	name, err := l.name(ctx, m)
+	if err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(l.Dir)
+	if err != nil {
+		return "", fmt.Errorf("reading the library folder: %w", err)
+	}
+	var tags []string
+	if m.TMDbID > 0 {
+		tags = []string{fmt.Sprintf("{tmdb-%d}", m.TMDbID), fmt.Sprintf("[tmdbid-%d]", m.TMDbID)}
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		match := e.Name() == name
+		for _, tag := range tags {
+			match = match || strings.Contains(e.Name(), tag)
+		}
+		if !match {
+			continue
+		}
+		video, err := holdsVideo(filepath.Join(l.Dir, e.Name()))
+		if err != nil {
+			return "", err
+		}
+		if video {
+			return e.Name(), nil
+		}
+	}
+	return "", nil
+}
+
+func (l *Library) name(ctx context.Context, m jobs.Movie) (string, error) {
+	n := settings.NamingPlex
+	if l.Naming != nil {
+		var err error
+		if n, err = l.Naming(ctx); err != nil {
+			return "", fmt.Errorf("the naming preset can't be read: %w", err)
+		}
+	}
+	return LibraryName(n, m)
+}
+
+// holdsVideo reports whether dir has a video file directly in it.
+func holdsVideo(dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		if !e.IsDir() && videoExts[strings.ToLower(filepath.Ext(e.Name()))] {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// inside checks that p is within root: LibraryName can't make a name that
+// leaves it, and this makes sure.
+func inside(root, p string) error {
+	rel, err := filepath.Rel(root, p)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return fmt.Errorf("%s is outside the library folder %s", p, root)
+	}
+	return nil
+}
+
+// syncDir asks the filesystem to write a folder's entries to disk, so a
+// rename survives a power cut. Windows can't sync a folder; it doesn't need
+// to for NTFS's journal.
+func syncDir(dir string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if f, err := os.Open(dir); err == nil {
+		f.Sync()
+		f.Close()
+	}
+}

@@ -69,6 +69,12 @@ type Backend interface {
 	Health(ctx context.Context) []app.Check
 	Settings(ctx context.Context) (settings.Settings, error)
 	SaveSettings(ctx context.Context, st settings.Settings) error
+	// The import targets (decisions D96, D104): each with whether it is
+	// ready, the one the saved settings choose, and the one a job approved
+	// now takes, or why it can't.
+	TargetOptions() []app.TargetOption
+	CurrentTarget(st settings.Settings) jobs.Target
+	Target(ctx context.Context) (jobs.Target, error)
 	// For the redesigned pages (decisions D23, D29-D31).
 	Poster(tmdbID int) (path, contentType string, ok bool)
 	Live(drive string) (makemkv.Live, bool)
@@ -834,6 +840,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 type settingsData struct {
 	chrome
 	Settings   settings.Settings
+	Targets    []app.TargetOption
+	Target     jobs.Target // the one the settings choose
+	Naming     settings.Naming
 	Choices    []lang.Language
 	Audio      []string // ticked boxes, most preferred first
 	FirstAudio string   // the preferred audio language
@@ -877,7 +886,8 @@ func (s *server) saveSettings(w http.ResponseWriter, r *http.Request) {
 		ForcedOnly: f.Get("forced_only") == "on",
 		Commentary: f.Get("commentary") == "on",
 	}
-	st := settings.Settings{Eject: f.Get("eject") == "on", AutoImport: settings.AutoImport(f.Get("auto_import"))}
+	st := settings.Settings{Eject: f.Get("eject") == "on", AutoImport: settings.AutoImport(f.Get("auto_import")),
+		Target: jobs.Target(f.Get("target")), Naming: settings.Naming(f.Get("naming"))}
 	if f.Get("languages") == "chosen" {
 		st.Languages = langs
 	}
@@ -902,6 +912,7 @@ func (s *server) showSettings(w http.ResponseWriter, status int, d settingsData,
 	if d.Settings.AutoImport.Validate() != nil {
 		d.Settings.AutoImport = settings.AutoOff // unset, or unknown: off
 	}
+	d.Targets, d.Target, d.Naming = s.b.TargetOptions(), s.b.CurrentTarget(d.Settings), d.Settings.Naming.Or()
 	l := form
 	if l == nil {
 		l = d.Settings.Languages

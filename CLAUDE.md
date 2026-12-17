@@ -19,7 +19,8 @@ The design, every decision (D1–D103) and the reason for each are in `docs/DESI
 | `internal/store` | SQLite (pure-Go driver), migrations in `migrations/*.sql` |
 | `internal/steps` | the real `jobs.Steps`: scan, check disc, select (calls `selector`), rip, backup and remux (D64-D70), verify, join a multi-disc set (D74-D81), import |
 | `internal/radarr` | Radarr v3 API client; `radarrtest` is an in-memory fake Radarr |
-| `internal/importer` | Radarr import flow and the staging `PathMap` |
+| `internal/importer` | the import targets: Radarr's import flow and the staging `PathMap`; the Library target's naming and move (D96-D107) |
+| `internal/samefs` | whether staging and the library share a filesystem (D101) |
 | `internal/discdb` | TheDiscDB's movie discs as a compact index, signed (D59); matching a scan to a known disc by shape (D39, D46) |
 | `internal/selector` | which titles are the movie: evidence, decoy checks, confidence and holds, and whether auto-import may act; pure functions (D43–D49, D52, D53, D60) |
 | `internal/identify` | disc label cleaning for the movie lookup |
