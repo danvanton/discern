@@ -53,7 +53,7 @@ const EULAURL = "https://www.makemkv.com/eula/"
 var ErrEULANotAccepted = errors.New("MakeMKV's licence is not accepted: read it at " + EULAURL +
 	" and set MAKEMKV_ACCEPT_EULA=yes if you accept it")
 
-// Size limits. The 2.0.0 tarball is 19 MB and its largest file, makemkvcon,
+// Size limits. The 2.1.0 tarball is 19 MB and its largest file, makemkvcon,
 // 9 MB; the limits only stop a broken download from filling the disk.
 const (
 	maxTarball = 256 << 20
