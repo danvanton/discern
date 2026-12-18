@@ -470,8 +470,8 @@ func (e *Engine) Approve(ctx context.Context, id int64, titles []int, movie *Mov
 		return err
 	}
 	if movie != nil {
-		if movie.TMDbID <= 0 {
-			return errors.New("the movie needs a TMDb id")
+		if err := movie.Validate(); err != nil {
+			return err
 		}
 		j.Movie = movie
 	}
@@ -481,6 +481,9 @@ func (e *Engine) Approve(ctx context.Context, id int64, titles []int, movie *Mov
 	target, err := e.target(ctx)
 	if err != nil {
 		return err
+	}
+	if j.Movie.TMDbID == 0 && target == TargetRadarr {
+		return errors.New("Radarr needs the movie's TMDb id: choose it with the search, or import into the library")
 	}
 	if e.Has != nil {
 		why, err := e.Has(ctx, target, *j.Movie)
@@ -499,6 +502,10 @@ func (e *Engine) Approve(ctx context.Context, id int64, titles []int, movie *Mov
 	case part != nil:
 		if err := part.Validate(); err != nil {
 			return err
+		}
+		if j.Movie.TMDbID == 0 {
+			// A set is found by its film's id (decision D78).
+			return errors.New("a movie split across discs needs its TMDb id, to find its other discs")
 		}
 		set, created, err := e.store.OpenSet(ctx, j.Movie.TMDbID, part.Of)
 		if err != nil {

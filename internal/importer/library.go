@@ -142,11 +142,23 @@ func (l *Library) Import(ctx context.Context, j *jobs.Job, dir string) error {
 
 // Has returns the library's folder that already holds the film, or "" when
 // none does (decision D107): a folder at the top of the library with a video
-// file in it, whose name has the film's id tag in either preset's form, or
-// is the film's own folder name. An empty folder doesn't count, so a folder
-// left by an import that stopped halfway doesn't block the retry.
+// file in it, whose name
+//   - has the film's id tag in either preset's form,
+//   - is the film's own folder name, or that name without the id tag
+//     ("Alien (1979)", as a film typed in by title and year goes in: D106),
+//   - or, for a typed film, which has no id, is that name followed by any
+//     id tag ("Alien (1979) {tmdb-348}"): the same title and year is the
+//     best sign there is, and a wrong guess only refuses, never replaces.
+//
+// An empty folder doesn't count, so a folder left by an import that stopped
+// halfway doesn't block the retry.
 func (l *Library) Has(ctx context.Context, m jobs.Movie) (string, error) {
 	name, err := l.name(ctx, m)
+	if err != nil {
+		return "", err
+	}
+	// The name without a tag is the same in both presets.
+	bare, err := LibraryName(settings.NamingPlex, jobs.Movie{Title: m.Title, Year: m.Year})
 	if err != nil {
 		return "", err
 	}
@@ -154,17 +166,22 @@ func (l *Library) Has(ctx context.Context, m jobs.Movie) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("reading the library folder: %w", err)
 	}
-	var tags []string
+	var tags, starts []string
 	if m.TMDbID > 0 {
 		tags = []string{fmt.Sprintf("{tmdb-%d}", m.TMDbID), fmt.Sprintf("[tmdbid-%d]", m.TMDbID)}
+	} else {
+		starts = []string{bare + " {tmdb-", bare + " [tmdbid-"}
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
-		match := e.Name() == name
+		match := e.Name() == name || e.Name() == bare
 		for _, tag := range tags {
 			match = match || strings.Contains(e.Name(), tag)
+		}
+		for _, s := range starts {
+			match = match || strings.HasPrefix(e.Name(), s)
 		}
 		if !match {
 			continue

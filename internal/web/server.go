@@ -66,6 +66,9 @@ type Backend interface {
 	Retry(ctx context.Context, id int64) error
 	Cancel(ctx context.Context, id int64) error
 	LookupMovie(ctx context.Context, tmdbID int) (*jobs.Movie, error)
+	// MovieSearch names the movie search in use (decision D98): "Radarr",
+	// "TMDb", or "TheDiscDB" when there is only TheDiscDB's film list.
+	MovieSearch() string
 	Health(ctx context.Context) []app.Check
 	Settings(ctx context.Context) (settings.Settings, error)
 	SaveSettings(ctx context.Context, st settings.Settings) error
@@ -526,8 +529,9 @@ func (s *server) showJob(w http.ResponseWriter, r *http.Request, status int, msg
 		// or a typed id). A search and a pick ask Radarr and save posters, so
 		// one sent from another website is ignored, like any change it tries.
 		q, pick := r.URL.Query().Get("q"), r.URL.Query().Get("tmdb")
+		name, year := r.URL.Query().Get("name"), r.URL.Query().Get("year")
 		if !fromThisSite(r) {
-			q, pick = "", ""
+			q, pick, name, year = "", "", "", ""
 		}
 		shown := j
 		if r.Method == http.MethodPost {
@@ -536,10 +540,21 @@ func (s *server) showJob(w http.ResponseWriter, r *http.Request, status int, msg
 			form := *j
 			form.Titles, form.Languages = postedTitles(r.PostForm), discLanguages(r.PostForm)
 			shown, pick = &form, r.PostForm.Get("tmdb_id")
+			name, year = r.PostForm.Get("movie_name"), r.PostForm.Get("movie_year")
 		}
 		id, _ := strconv.Atoi(strings.TrimSpace(pick))
 		var problem string
-		d.Review, problem = s.reviewFor(r.Context(), shown, id, q)
+		typed, typedErr := typedMovie(name, year)
+		d.Review, problem = s.reviewFor(r.Context(), shown, id, q, typed)
+		d.Review.TypedForm = typedForm{Name: strings.TrimSpace(name), Year: strings.TrimSpace(year)}
+		if typedErr != nil {
+			// Both are said: a refused title doesn't hide another problem.
+			msg := typedErr.Error()
+			if problem != "" {
+				msg += ". " + problem
+			}
+			problem = msg
+		}
 		if r.Method == http.MethodPost {
 			d.Review.Part = postedPartForm(r.PostForm)
 		}
@@ -666,8 +681,12 @@ func (s *server) approve(w http.ResponseWriter, r *http.Request) {
 		}
 		titles = append(titles, n)
 	}
-	var movie *jobs.Movie
-	if v := strings.TrimSpace(r.PostForm.Get("tmdb_id")); v != "" && (j.Movie == nil || v != strconv.Itoa(j.Movie.TMDbID)) {
+	movie, err := typedMovie(r.PostForm.Get("movie_name"), r.PostForm.Get("movie_year"))
+	if err != nil {
+		s.showJob(w, r, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	if v := strings.TrimSpace(r.PostForm.Get("tmdb_id")); movie == nil && v != "" && (j.Movie == nil || v != strconv.Itoa(j.Movie.TMDbID)) {
 		id, err := strconv.Atoi(v)
 		if err != nil || id <= 0 {
 			s.showJob(w, r, http.StatusUnprocessableEntity, fmt.Sprintf("%q is not a TMDb id", v))
@@ -703,6 +722,28 @@ func (s *server) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, fmt.Sprintf("/jobs/%d", j.ID), http.StatusSeeOther)
+}
+
+// typedMovie reads a movie typed in by title and year (decision D106): nil
+// when no title was typed. The engine checks the title's length and the
+// year's range.
+func typedMovie(title, year string) (*jobs.Movie, error) {
+	title, year = strings.TrimSpace(title), strings.TrimSpace(year)
+	if title == "" {
+		return nil, nil
+	}
+	m := &jobs.Movie{Title: title}
+	if year != "" {
+		y, err := strconv.Atoi(year)
+		if err != nil {
+			return nil, fmt.Errorf("%q isn't a year", year)
+		}
+		m.Year = y
+	}
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return m, nil
 }
 
 // postedPart reads the review page's "Part _ of _" (decision D75): the part
@@ -843,6 +884,8 @@ type settingsData struct {
 	Targets    []app.TargetOption
 	Target     jobs.Target // the one the settings choose
 	Naming     settings.Naming
+	Search     string // the movie search in use (decision D98)
+	Offline    bool   // that search is TheDiscDB's film list alone
 	Choices    []lang.Language
 	Audio      []string // ticked boxes, most preferred first
 	FirstAudio string   // the preferred audio language
@@ -913,6 +956,8 @@ func (s *server) showSettings(w http.ResponseWriter, status int, d settingsData,
 		d.Settings.AutoImport = settings.AutoOff // unset, or unknown: off
 	}
 	d.Targets, d.Target, d.Naming = s.b.TargetOptions(), s.b.CurrentTarget(d.Settings), d.Settings.Naming.Or()
+	d.Search = s.b.MovieSearch()
+	d.Offline = d.Search == app.SearchDiscDB
 	l := form
 	if l == nil {
 		l = d.Settings.Languages

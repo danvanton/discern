@@ -36,6 +36,8 @@ export FAKE_MAKEMKVCON='{"info":{"file":"testdata/makemkv/info-demo-small.txt"},
 
 Open http://127.0.0.1:18790 and press **Scan disc**. The demo disc is identified as The Matrix and title 0 is suggested. Press **Rip and import**: the progress bar runs for a few seconds, then the job imports into `dev/library` and shows **In Radarr**. The demo fetches The Matrix's poster from TMDb's image server; offline, the card shows the title's first letter instead.
 
+To try the Library target without Radarr, leave out the three `DISCERN_RADARR_` settings and `fake-radarr`, and set `DISCERN_LIBRARY_DIR=dev/library` (it must exist). Without a movie search the demo disc isn't recognised: on the review page, search for "matrix" in TheDiscDB's film list (downloaded a second after start) and pick The Matrix, or type a title and year. **Rip and import** then moves the file into `dev/library/The Matrix (1999) {tmdb-603}/`. Settings lets you pick Jellyfin's naming instead.
+
 To try the Backup + remux route as well, build `cmd/fake-mkvmerge`, put it on the `PATH` as `mkvmerge`, and add a `backup` scenario (for example `"backup":{"total_bytes":39845888,"playlists":["00800.mpls"]}`). On the review page, choose **Rip with backup + remux**.
 
 ## Run it with Docker
@@ -63,6 +65,7 @@ Everything else is on the web UI's **Settings** page, saved in Discern's databas
 | `DISCERN_STAGING_DIR` | `/media/staging` | rips wait here; put it on the same filesystem as the library. Relative paths are made absolute |
 | `DISCERN_RADARR_STAGING_DIR` | same as staging | the staging folder as Radarr's container sees it; must be absolute |
 | `DISCERN_LIBRARY_DIR` | (none) | the movie library as Discern sees it. It makes the Library target available: Discern names each film's folder and file for Plex or Jellyfin and moves the rip there itself, which needs staging on the same filesystem. Discern also warns at start-up when they aren't |
+| `DISCERN_TMDB_TOKEN` | (none) | TMDb's API Read Access Token (not the v3 API key), or `_FILE`. Without Radarr, it gives the movie search, posters and film lengths; without either, Discern finds only the films TheDiscDB lists, and any other is typed in by title and year |
 | `DISCERN_RADARR_QUALITY_PROFILE` | `Any` | profile for movies Discern adds (always unmonitored) |
 | `MAKEMKV_ACCEPT_EULA` | (none) | set to `yes` once you have read and accept [MakeMKV's licence](https://www.makemkv.com/eula/); until then Discern installs nothing and stops |
 | `MAKEMKV_KEY` | (none) | your MakeMKV key, written into MakeMKV's settings at start; or `_FILE` |

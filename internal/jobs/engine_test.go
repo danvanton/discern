@@ -957,6 +957,41 @@ func TestApproveTakesTheTarget(t *testing.T) {
 	}
 }
 
+// A movie typed in without a TMDb id goes into the library (decision
+// D106), but not into Radarr or a disc set, which need the id.
+func TestApproveATypedMovie(t *testing.T) {
+	e := newEnv(t, &fakeSteps{auto: false})
+	target := jobs.TargetRadarr
+	e.engine.Target = func(context.Context) (jobs.Target, error) { return target, nil }
+	j, _ := e.store.CreateJob(ctx, "/dev/sr0")
+	e.engine.Run(ctx, j.ID)
+	typed := &jobs.Movie{Title: "Obscure Film", Year: 1971}
+	target = jobs.TargetLibrary // so only the movie can be refused
+	for _, bad := range []*jobs.Movie{
+		{}, {Title: "   "}, {TMDbID: -1, Title: "x"},
+		{Title: strings.Repeat("a", jobs.MaxMovieTitle+1)},
+		{Title: "x", Year: 1869}, {Title: "x", Year: 2201}, {Title: "\xff"},
+	} {
+		if err := e.engine.Approve(ctx, j.ID, []int{0}, bad, nil, jobs.Direct, nil); err == nil {
+			t.Errorf("approved movie %+v", bad)
+		}
+	}
+	target = jobs.TargetRadarr
+	if err := e.engine.Approve(ctx, j.ID, []int{0}, typed, nil, jobs.Direct, nil); err == nil || !strings.Contains(err.Error(), "Radarr needs") {
+		t.Errorf("Radarr without an id: %v", err)
+	}
+	target = jobs.TargetLibrary
+	if err := e.engine.Approve(ctx, j.ID, []int{0}, typed, nil, jobs.Direct, &jobs.Part{Number: 1, Of: 2}); err == nil || !strings.Contains(err.Error(), "split across discs") {
+		t.Errorf("a set without an id: %v", err)
+	}
+	if err := e.engine.Approve(ctx, j.ID, []int{0}, typed, nil, jobs.Direct, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.store.Job(ctx, j.ID); got.Movie == nil || got.Movie.Title != "Obscure Film" || got.Movie.TMDbID != 0 {
+		t.Errorf("job movie %+v", got.Movie)
+	}
+}
+
 // Auto-import takes the target too; one that isn't ready leaves the job
 // waiting instead of ripping.
 func TestAutoImportTakesTheTarget(t *testing.T) {
@@ -976,6 +1011,31 @@ func TestAutoImportTakesTheTarget(t *testing.T) {
 			t.Errorf("ready: %s, target %q", got.State, got.Target)
 		case !ready && (got.State != jobs.NeedsYou || !strings.Contains(got.Note, "no library folder")):
 			t.Errorf("not ready: %s, note %q", got.State, got.Note)
+		}
+	}
+}
+
+// The limits on a typed movie, at their edges (decision D106).
+func TestMovieValidate(t *testing.T) {
+	long := strings.Repeat("é", jobs.MaxMovieTitle)
+	for _, c := range []struct {
+		m  jobs.Movie
+		ok bool
+	}{
+		{jobs.Movie{TMDbID: 603}, true},
+		{jobs.Movie{Title: "A"}, true},
+		{jobs.Movie{Title: long, Year: jobs.MinMovieYear}, true},
+		{jobs.Movie{Title: " " + long + " ", Year: jobs.MaxMovieYear}, true},
+		{jobs.Movie{}, false},
+		{jobs.Movie{Title: " \t "}, false},
+		{jobs.Movie{TMDbID: -3, Title: "A"}, false},
+		{jobs.Movie{Title: long + "é"}, false},
+		{jobs.Movie{Title: "A", Year: jobs.MinMovieYear - 1}, false},
+		{jobs.Movie{Title: "A", Year: jobs.MaxMovieYear + 1}, false},
+		{jobs.Movie{Title: "A\xffB"}, false},
+	} {
+		if err := c.m.Validate(); (err == nil) != c.ok {
+			t.Errorf("%+v: err = %v", c.m, err)
 		}
 	}
 }

@@ -50,6 +50,10 @@ services:
       # uses (here /data/media), and Radarr sees staging at the same path too.
       DISCERN_RADARR_ROOT_FOLDER: /data/media/Movies # CHANGE
       # DISCERN_RADARR_STAGING_DIR: /media/.discern-staging  # only if Radarr's path differs
+      # Without Radarr, a TMDb token (the API Read Access Token) gives the
+      # movie search and posters; without either, only TheDiscDB's films are
+      # found and any other is typed in by title and year.
+      # DISCERN_TMDB_TOKEN_FILE: /run/secrets/tmdb_token
 
       DISCERN_USERNAME: admin
       DISCERN_PASSWORD_FILE: /run/secrets/discern_password

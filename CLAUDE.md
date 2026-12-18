@@ -23,7 +23,8 @@ The design, every decision (D1–D103) and the reason for each are in `docs/DESI
 | `internal/samefs` | whether staging and the library share a filesystem (D101) |
 | `internal/discdb` | TheDiscDB's movie discs as a compact index, signed (D59); matching a scan to a known disc by shape (D39, D46) |
 | `internal/selector` | which titles are the movie: evidence, decoy checks, confidence and holds, and whether auto-import may act; pure functions (D43–D49, D52, D53, D60) |
-| `internal/identify` | disc label cleaning for the movie lookup |
+| `internal/identify` | disc label cleaning, and the movie search interface (`Search`: Radarr's lookup, TMDb, or TheDiscDB's film list; D98) |
+| `internal/tmdb` | TMDb's movie search and details, with the Read Access Token in a Bearer header (D98) |
 | `internal/drive` | Linux tray status and eject (ioctls), the watcher and the tray-change tracker |
 | `internal/app` | runtime glue: starts and resumes jobs, ejects, health |
 | `internal/config` | settings from `DISCERN_*` environment variables |

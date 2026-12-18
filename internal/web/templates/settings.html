@@ -28,6 +28,9 @@
     <p class="choice"><label><input type="radio" name="naming" value="jellyfin" {{if eq (print .Naming) "jellyfin"}}checked{{end}}> <span>Jellyfin: Alien (1979) [tmdbid-348]</span></label></p>
   </fieldset>
   <p class="muted small">A disc goes where this says when you approve it, and stays with that choice. The library gets one folder per film, and Discern never replaces a film already there. Plex and Jellyfin find new folders with their own scans.</p>
+  {{/* The movie search is chosen at start from what is set up (D98). */}}
+  <p class="kv"><span>Movie search</span><span>{{if .Offline}}TheDiscDB's film list only{{else}}{{.Search}}{{end}}</span></p>
+  {{if .Offline}}<p class="muted small">Without Radarr or a TMDb token, Discern finds only the films TheDiscDB lists, and any other is typed in by title and year. There are no posters, no film lengths to spot a movie split across discs, and auto-import can't confirm a disc, so it always asks. Set DISCERN_TMDB_TOKEN (TMDb's API Read Access Token) for all of these.</p>{{end}}
 
   <h2>Auto-import</h2>
   <fieldset>

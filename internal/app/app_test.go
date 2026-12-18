@@ -133,6 +133,9 @@ func newWorld(t *testing.T, ripDelay int, db string) *world {
 	a.LibraryDir, a.StagingDir, a.SameFilesystem = library, staging, samefs.Check
 	engine.Target, engine.Has = a.Target, jobSteps.Has
 	lib.Naming = a.Naming
+	search := importer.RadarrSearch{Client: rc}
+	a.UseSearch(search, SearchRadarr)
+	jobSteps.Search = search
 	a.MakeMKVSettings = filepath.Join(dir, "settings.conf")
 	jobSteps.BeforeRip = a.ApplyLanguages
 	a.ConnectSelect(jobSteps)

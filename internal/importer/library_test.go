@@ -240,3 +240,67 @@ func TestInside(t *testing.T) {
 		}
 	}
 }
+
+// The id tag doesn't hide a film (decision D107): a film typed in without
+// an id sees the same title and year with any tag, and a film with an id
+// sees its name without the tag. Another year, title or id still doesn't
+// count, nor does a folder with no video.
+func TestLibraryHasAcrossTheIDTag(t *testing.T) {
+	ctx := context.Background()
+	typed := jobs.Movie{Title: "Alien", Year: 1979}
+	withID := jobs.Movie{TMDbID: 348, Title: "Alien", Year: 1979}
+	for _, c := range []struct {
+		folder string
+		movie  jobs.Movie
+		want   bool
+	}{
+		{"Alien (1979) {tmdb-348}", typed, true},
+		{"Alien (1979) [tmdbid-348]", typed, true},
+		{"Alien (1979)", typed, true},
+		{"Alien (1979)", withID, true},
+		{"Alien (1980) {tmdb-1}", typed, false},
+		{"Aliens (1986) {tmdb-679}", typed, false},
+		{"Alien (1979) Director's Cut", typed, false},
+		{"Alien (1979) {tmdb-999}", withID, false},
+		{"Alien {tmdb-348}", jobs.Movie{Title: "Alien"}, true}, // typed with no year
+		{"Alien (1979) {tmdb-348}", jobs.Movie{Title: "Alien"}, false},
+	} {
+		l, _, _ := libraryJob(t)
+		dir := filepath.Join(l.Dir, c.folder)
+		os.Mkdir(dir, 0o755)
+		os.WriteFile(filepath.Join(dir, "film.mkv"), nil, 0o644)
+		has, err := l.Has(ctx, c.movie)
+		if err != nil || (has != "") != c.want {
+			t.Errorf("%q for %+v: Has = %q, %v; want found %v", c.folder, c.movie, has, err, c.want)
+		}
+	}
+	// A typed film's tagged folder with no video doesn't count either.
+	l, _, _ := libraryJob(t)
+	os.Mkdir(filepath.Join(l.Dir, "Alien (1979) {tmdb-348}"), 0o755)
+	if has, err := l.Has(ctx, typed); has != "" || err != nil {
+		t.Errorf("empty tagged folder: Has = %q, %v", has, err)
+	}
+}
+
+// A film typed in without a TMDb id (decision D106) goes in as "Title
+// (Year)", and is found again by that folder name.
+func TestLibraryTypedMovieWithoutAnID(t *testing.T) {
+	ctx := context.Background()
+	l, j, staging := libraryJob(t)
+	j.Movie = &jobs.Movie{Title: "Home Movie: The Lake", Year: 1987}
+	os.Mkdir(filepath.Join(l.Dir, "Other {tmdb-0}"), 0o755)
+	os.WriteFile(filepath.Join(l.Dir, "Other {tmdb-0}", "o.mkv"), nil, 0o644)
+	if has, err := l.Has(ctx, *j.Movie); has != "" || err != nil {
+		t.Fatalf("Has before the import = %q, %v", has, err)
+	}
+	if err := l.Import(ctx, j, staging); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(l.Dir, "Home Movie - The Lake (1987)", "Home Movie - The Lake (1987).mkv")
+	if _, err := os.Stat(want); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := l.Has(ctx, *j.Movie); has == "" || err != nil {
+		t.Errorf("Has after the import = %q, %v", has, err)
+	}
+}

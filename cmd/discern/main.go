@@ -31,6 +31,7 @@ import (
 	"github.com/danvanton/discern/internal/samefs"
 	"github.com/danvanton/discern/internal/steps"
 	"github.com/danvanton/discern/internal/store"
+	"github.com/danvanton/discern/internal/tmdb"
 	"github.com/danvanton/discern/internal/web"
 )
 
@@ -200,6 +201,27 @@ func run(log *slog.Logger) error {
 	engine.Target, engine.Has = a.Target, jobSteps.Has
 	if lib != nil {
 		lib.Naming = a.Naming
+	}
+	// One movie search (decision D98): Radarr's lookup, else TMDb's with a
+	// token, else TheDiscDB's film list, which names only the films it has
+	// discs of and doesn't identify a disc by its name.
+	switch {
+	case rc != nil:
+		s := importer.RadarrSearch{Client: rc}
+		a.UseSearch(s, app.SearchRadarr)
+		jobSteps.Search = s
+		if cfg.TMDbToken != "" {
+			log.Info("DISCERN_TMDB_TOKEN isn't used: Radarr's lookup is the movie search while Radarr is set up")
+		}
+	case cfg.TMDbToken != "":
+		tc, err := tmdb.New(tmdb.DefaultBase, cfg.TMDbToken)
+		if err != nil {
+			return err
+		}
+		a.UseSearch(tc, app.SearchTMDb)
+		jobSteps.Search = tc
+	default:
+		log.Info("no Radarr or TMDb token: movies are found in TheDiscDB's film list alone, without posters; a film it doesn't know is typed in by title and year")
 	}
 	// Whether to eject is on the Settings page now (decision D25).
 	a.Eject = drive.Eject

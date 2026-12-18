@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/danvanton/discern/internal/app"
 	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/lang"
 	"github.com/danvanton/discern/internal/makemkv"
@@ -27,6 +28,14 @@ type review struct {
 	Search *search   // results of a movie search, if one was made
 	Pick   *pickView // a movie chosen on this page, not yet saved
 	Movie  int       // the TMDb id the approve form sends
+	// Typed is a movie typed in by title and year (decision D106), which
+	// the approve form sends instead of an id; TypedForm is what was typed,
+	// kept in the form even when it was refused. Offline is true when the
+	// movie search is TheDiscDB's film list alone: the page then offers
+	// typing one.
+	Typed     *jobs.Movie
+	TypedForm typedForm
+	Offline   bool
 
 	// Decision is the selector's; nil for a job selected before it was
 	// saved.
@@ -304,6 +313,9 @@ type search struct {
 	Err     string
 }
 
+// typedForm is the "Type its title and year" form as the user left it.
+type typedForm struct{ Name, Year string }
+
 // pickView is a movie the user can choose, with whether its poster is cached.
 type pickView struct {
 	jobs.Movie
@@ -341,9 +353,10 @@ func postedTitles(form url.Values) []int {
 // reviewFor builds the review page's data. pick is a TMDb id chosen on the
 // page (from a search result or typed), 0 if none; q is a search, "" if
 // none. A failed lookup is reported on the page, never as a page error.
-func (s *server) reviewFor(ctx context.Context, j *jobs.Job, pick int, q string) (review, string) {
+func (s *server) reviewFor(ctx context.Context, j *jobs.Job, pick int, q string, typed *jobs.Movie) (review, string) {
 	st, err := s.b.Settings(ctx)
 	rv := review{Groups: groupTitles(j), Decision: viewDecision(j.Selection), Langs: langChoiceFor(j, st.Languages)}
+	rv.Offline = s.b.MovieSearch() == app.SearchDiscDB
 	rv.Langs.Unreadable = err != nil
 	if t, err := s.b.Target(ctx); err != nil {
 		rv.TargetProblem = err.Error()
@@ -361,7 +374,9 @@ func (s *server) reviewFor(ctx context.Context, j *jobs.Job, pick int, q string)
 		rv.Movie = j.Movie.TMDbID
 	}
 	var problem string
-	if pick > 0 && (j.Movie == nil || pick != j.Movie.TMDbID) {
+	if typed != nil {
+		rv.Pick, rv.Typed, rv.Movie = &pickView{Movie: *typed}, typed, 0
+	} else if pick > 0 && (j.Movie == nil || pick != j.Movie.TMDbID) {
 		m, err := s.b.LookupMovie(ctx, pick)
 		if err != nil {
 			problem = "TMDb " + strconv.Itoa(pick) + " couldn't be looked up: " + err.Error()

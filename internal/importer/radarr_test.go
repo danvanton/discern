@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/danvanton/discern/internal/identify"
 	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/makemkv"
 	"github.com/danvanton/discern/internal/radarr"
@@ -259,7 +260,7 @@ func TestIdentify(t *testing.T) {
 		map[string]any{"tmdbId": 559, "title": "Spider-Man 3", "year": 2007},
 	)
 	s.job.Disc.Volume = "Spider-Man 3 (2007)"
-	m, err := s.imp.Identify(ctx, s.job)
+	m, err := identifyJob(ctx, s.imp, s.job)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +269,7 @@ func TestIdentify(t *testing.T) {
 	}
 
 	s.fake.SetLookup()
-	if m, err := s.imp.Identify(ctx, s.job); err != nil || m != nil {
+	if m, err := identifyJob(ctx, s.imp, s.job); err != nil || m != nil {
 		t.Errorf("no results: got %+v, %v; want nil, nil (the user picks)", m, err)
 	}
 }
@@ -393,7 +394,7 @@ func TestIdentifyLabelsThatSayNothing(t *testing.T) {
 	s := newSetup(t)
 	s.fake.SetLookup(map[string]any{"tmdbId": 9, "title": "Video", "year": 2001})
 	s.job.Disc.Volume, s.job.Disc.Name = "DVD_VIDEO", ""
-	if m, err := s.imp.Identify(ctx, s.job); err != nil || m != nil {
+	if m, err := identifyJob(ctx, s.imp, s.job); err != nil || m != nil {
 		t.Errorf("generic label: got %+v, %v; want nil, nil", m, err)
 	}
 	if s.fake.Lookups() != 0 {
@@ -403,7 +404,7 @@ func TestIdentifyLabelsThatSayNothing(t *testing.T) {
 	// A generic volume label with a useful disc name uses the name.
 	s.fake.SetLookup(map[string]any{"tmdbId": 603, "title": "The Matrix", "year": 1999})
 	s.job.Disc.Volume, s.job.Disc.Name = "BD_ROM", "The Matrix"
-	if m, err := s.imp.Identify(ctx, s.job); err != nil || m == nil || m.TMDbID != 603 {
+	if m, err := identifyJob(ctx, s.imp, s.job); err != nil || m == nil || m.TMDbID != 603 {
 		t.Errorf("fell back to the disc name: got %+v, %v", m, err)
 	}
 }
@@ -452,7 +453,7 @@ func TestIdentifyTriesTheDiscNameFirst(t *testing.T) {
 		s.fake.SetLookup() // every other term finds nothing, as "Star Trek Ii Twok" did
 		s.fake.SetLookupFor(d.term, map[string]any{"tmdbId": d.tmdb, "title": d.title, "year": d.year})
 		s.job.Disc.Volume, s.job.Disc.Name = d.volume, d.name
-		m, err := s.imp.Identify(ctx, s.job)
+		m, err := identifyJob(ctx, s.imp, s.job)
 		if err != nil || m == nil || m.TMDbID != d.tmdb {
 			t.Errorf("%s: identified %+v, %v; want TMDb %d", d.volume, m, err, d.tmdb)
 		}
@@ -468,7 +469,7 @@ func TestIdentifyFallsBackToTheVolumeLabel(t *testing.T) {
 	s.fake.SetLookupFor("The Whole Bloody Affair",
 		map[string]any{"tmdbId": 414419, "title": "Kill Bill: The Whole Bloody Affair", "year": 2011})
 	s.job.Disc.Volume, s.job.Disc.Name = "THE_WHOLE_BLOODY_AFFAIR_UHD_D2", "Tarantino Collection"
-	m, err := s.imp.Identify(ctx, s.job)
+	m, err := identifyJob(ctx, s.imp, s.job)
 	if err != nil || m == nil || m.TMDbID != 414419 {
 		t.Fatalf("identified %+v, %v; want TMDb 414419 from the volume label", m, err)
 	}
@@ -480,7 +481,7 @@ func TestIdentifyFallsBackToTheVolumeLabel(t *testing.T) {
 	s = newSetup(t)
 	s.fake.SetLookup()
 	s.job.Disc.Volume, s.job.Disc.Name = "THE_MATRIX", "The Matrix"
-	if m, err := s.imp.Identify(ctx, s.job); err != nil || m != nil {
+	if m, err := identifyJob(ctx, s.imp, s.job); err != nil || m != nil {
 		t.Errorf("no results: got %+v, %v; want nil, nil", m, err)
 	}
 	if n := len(s.fake.LookupTerms()); n != 1 {
@@ -496,7 +497,7 @@ func TestIdentifyUsesEitherLabelsYear(t *testing.T) {
 		map[string]any{"tmdbId": 559, "title": "Spider-Man 3", "year": 2007},
 	)
 	s.job.Disc.Volume, s.job.Disc.Name = "Spider-Man 3 (2007)", "Spider-Man 3"
-	if m, err := s.imp.Identify(ctx, s.job); err != nil || m == nil || m.TMDbID != 559 {
+	if m, err := identifyJob(ctx, s.imp, s.job); err != nil || m == nil || m.TMDbID != 559 {
 		t.Errorf("identified %+v, %v; want the 2007 film (559)", m, err)
 	}
 }
@@ -510,14 +511,14 @@ func TestIdentifySkipsResultsThatDontFit(t *testing.T) {
 	s.fake.SetLookupFor("The Whole Bloody Affair",
 		map[string]any{"tmdbId": 414419, "title": "Kill Bill: The Whole Bloody Affair", "year": 2011})
 	s.job.Disc.Volume, s.job.Disc.Name = "THE_WHOLE_BLOODY_AFFAIR_UHD_D2", "Tarantino Collection"
-	if m, err := s.imp.Identify(ctx, s.job); err != nil || m == nil || m.TMDbID != 414419 {
+	if m, err := identifyJob(ctx, s.imp, s.job); err != nil || m == nil || m.TMDbID != 414419 {
 		t.Errorf("identified %+v, %v; want Kill Bill (414419), not the unfitting first hit", m, err)
 	}
 
 	s = newSetup(t)
 	s.fake.SetLookup(map[string]any{"tmdbId": 603, "title": "The Matrix", "year": 1999})
 	s.job.Disc.Volume, s.job.Disc.Name = "THE_MATRIX", "Special Features"
-	if m, err := s.imp.Identify(ctx, s.job); err != nil || m == nil || m.TMDbID != 603 {
+	if m, err := identifyJob(ctx, s.imp, s.job); err != nil || m == nil || m.TMDbID != 603 {
 		t.Errorf("identified %+v, %v; want The Matrix from the volume label", m, err)
 	}
 	if terms := s.fake.LookupTerms(); len(terms) != 1 || terms[0] != "The Matrix" {
@@ -534,7 +535,7 @@ func TestIdentifyTriesTheLabelWhenTheNameSearchFails(t *testing.T) {
 	s.fake.SetLookupFor("Star Trek Ii Twok",
 		map[string]any{"tmdbId": 154, "title": "Star Trek II: The Wrath of Khan", "year": 1982})
 	s.job.Disc.Volume, s.job.Disc.Name = "STAR_TREK_II_TWOK", "Star Trek II: The Wrath of Khan"
-	if m, err := s.imp.Identify(ctx, s.job); err != nil || m == nil || m.TMDbID != 154 {
+	if m, err := identifyJob(ctx, s.imp, s.job); err != nil || m == nil || m.TMDbID != 154 {
 		t.Errorf("identified %+v, %v; want 154 from the volume label", m, err)
 	}
 
@@ -542,7 +543,7 @@ func TestIdentifyTriesTheLabelWhenTheNameSearchFails(t *testing.T) {
 	s.fake.SetLookup()
 	s.fake.FailLookup("Star Trek II The Wrath of Khan")
 	s.job.Disc.Volume, s.job.Disc.Name = "STAR_TREK_II_TWOK", "Star Trek II: The Wrath of Khan"
-	if m, err := s.imp.Identify(ctx, s.job); err == nil || m != nil {
+	if m, err := identifyJob(ctx, s.imp, s.job); err == nil || m != nil {
 		t.Errorf("got %+v, %v; want the failed search's error when nothing fits", m, err)
 	}
 }
@@ -586,4 +587,14 @@ func TestImportFailsWhenTheLanguagesCantBeRead(t *testing.T) {
 		t.Errorf("err = %v with %d imports and %d movies added; want an error and nothing sent or added",
 			err, len(s.fake.Imports()), len(s.fake.Added()))
 	}
+}
+
+// identifyJob identifies j's disc through Radarr's lookup, as the identify
+// step does with a Radarr search.
+func identifyJob(ctx context.Context, r *Radarr, j *jobs.Job) (*jobs.Movie, error) {
+	f, err := identify.FromDisc(ctx, RadarrSearch{r.client}, j.Disc.Name, j.Disc.Volume)
+	if f == nil {
+		return nil, err
+	}
+	return &jobs.Movie{TMDbID: f.TMDbID, Title: f.Title, Year: f.Year, Runtime: f.Runtime}, nil
 }

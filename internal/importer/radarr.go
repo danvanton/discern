@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/danvanton/discern/internal/identify"
 	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/lang"
 	"github.com/danvanton/discern/internal/radarr"
@@ -70,55 +69,6 @@ func NewRadarr(client *radarr.Client, cfg RadarrConfig) (*Radarr, error) {
 	return &Radarr{client: client, cfg: cfg}, nil
 }
 
-// Identify works out which movie the disc holds, through Radarr's TMDb
-// lookup. It searches with MakeMKV's disc name first: that is the studio's
-// full title from the disc's metadata ("Star Trek II: The Wrath of Khan").
-// The volume label is often abbreviated (STAR_TREK_II_TWOK finds nothing) and
-// is searched only when the name finds no movie.
-//
-// A result counts only if its title shares a meaningful word with the term
-// searched (identify.TitleFits), so a fuzzy top hit doesn't become the movie.
-// A year in either label picks among results; otherwise the first that fits
-// wins.
-//
-// It returns nil, not an error, when the labels say nothing about the movie
-// (generic labels such as DVD_VIDEO, bonus names such as "Special Features")
-// or nothing fits: the user then picks the movie. A raw label is never
-// searched, since a generic one would match a random film. A failed search
-// doesn't stop the other term from being tried; its error is returned only if
-// nothing fits.
-func (r *Radarr) Identify(ctx context.Context, j *jobs.Job) (*jobs.Movie, error) {
-	if j.Disc == nil {
-		return nil, errors.New("no scan to identify the disc from")
-	}
-	name, volume := identify.Parse(j.Disc.Name), identify.Parse(j.Disc.Volume)
-	year := name.Year
-	if year == 0 {
-		year = volume.Year
-	}
-	terms := []string{name.Term}
-	if volume.Term != name.Term {
-		terms = append(terms, volume.Term)
-	}
-	var failed error
-	for _, term := range terms {
-		if term == "" {
-			continue
-		}
-		results, err := r.client.Lookup(ctx, term)
-		if err != nil {
-			if failed == nil {
-				failed = err
-			}
-			continue
-		}
-		if m := pickMovie(results, term, year); m != nil {
-			return m, nil
-		}
-	}
-	return nil, failed
-}
-
 // HasFile reports whether Radarr's library has a file for the movie with
 // this TMDb id. Auto-import asks before ripping (decision D61): Import
 // would refuse to replace the file anyway.
@@ -128,29 +78,6 @@ func (r *Radarr) HasFile(ctx context.Context, tmdbID int) (bool, error) {
 		return false, err
 	}
 	return m != nil && m.HasFile, nil
-}
-
-// pickMovie takes the first result with a TMDb id whose title fits term, or
-// the first such result from year when there is one.
-func pickMovie(results []radarr.Movie, term string, year int) *jobs.Movie {
-	pick := -1
-	for i, m := range results {
-		if m.TMDbID == 0 || !identify.TitleFits(term, m.Title) {
-			continue
-		}
-		if pick < 0 {
-			pick = i
-		}
-		if year != 0 && m.Year == year {
-			pick = i
-			break
-		}
-	}
-	if pick < 0 {
-		return nil
-	}
-	m := results[pick]
-	return &jobs.Movie{TMDbID: m.TMDbID, Title: m.Title, Year: m.Year, Runtime: m.Minutes()}
 }
 
 // Import hands the rip in dir to Radarr and checks that Radarr filed it.

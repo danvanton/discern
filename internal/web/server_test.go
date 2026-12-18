@@ -2,6 +2,7 @@ package web
 
 import (
 	"archive/zip"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,7 +59,10 @@ type fakeBackend struct {
 	part          *jobs.Part // the part the last approval gave
 	targets       []app.TargetOption
 	targetErr     error
+	search        string // MovieSearch's answer; app.SearchRadarr if empty
 }
+
+func (f *fakeBackend) MovieSearch() string { return cmp.Or(f.search, app.SearchRadarr) }
 
 func newBackend() *fakeBackend {
 	disc := &makemkv.Disc{Name: "Sample Movie", Volume: "SAMPLE", Titles: []makemkv.Title{
@@ -1732,5 +1736,60 @@ func TestLibraryJobLabels(t *testing.T) {
 	}
 	if steps := stepsFor(&jobs.Job{State: jobs.NeedsYou}, nil, time.Now()); steps[len(steps)-1].Name != "Import" {
 		t.Errorf("before approval the step is %q", steps[len(steps)-1].Name)
+	}
+}
+
+// Without Radarr or a TMDb token, a film TheDiscDB doesn't list is typed in
+// by title and year (decisions D98, D106), and approved without an id.
+func TestReviewTakesATypedMovie(t *testing.T) {
+	b := newBackend()
+	srv := newServer(t, b)
+	if _, body := get(t, srv, "/jobs/1"); strings.Contains(body, "Type its title and year") {
+		t.Error("the typed-title form shows though Radarr searches")
+	}
+	b.search = app.SearchDiscDB
+	_, body := get(t, srv, "/jobs/1?name=Obscure+Film&year=1971")
+	for _, want := range []string{
+		"Type its title and year", "typed in, no TMDb id",
+		`<input type="hidden" name="movie_name" value="Obscure Film">`,
+		`<input type="hidden" name="movie_year" value="1971">`,
+		`<input type="hidden" name="tmdb_id" value="">`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("review page is missing %q", want)
+		}
+	}
+	// A refused year is reported, and what was typed stays in the form,
+	// but nothing reaches the approve form.
+	_, body = get(t, srv, "/jobs/1?name=Obscure&year=19x1")
+	for _, want := range []string{"isn&#39;t a year", `name="name" aria-label="Title" placeholder="Title" maxlength="200" value="Obscure"`, `value="19x1"`, "<details class=\"by-id\" open>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("refused year: page is missing %q", want)
+		}
+	}
+	if strings.Contains(body, `name="movie_name"`) {
+		t.Error("a refused title reached the approve form")
+	}
+	resp, _ := do(t, srv, "POST", "/jobs/1/approve", url.Values{"title": {"0"}, "tmdb_id": {"604"}, "movie_name": {" Obscure Film "}, "movie_year": {"1971"}}, true, nil)
+	if resp.StatusCode != http.StatusSeeOther || b.movie == nil || *b.movie != (jobs.Movie{Title: "Obscure Film", Year: 1971}) {
+		t.Fatalf("approve: %d, movie %+v", resp.StatusCode, b.movie)
+	}
+	resp, _ = do(t, srv, "POST", "/jobs/1/approve", url.Values{"title": {"0"}, "movie_name": {"x"}, "movie_year": {"1800"}}, true, nil)
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("a year of 1800 was approved: %d", resp.StatusCode)
+	}
+}
+
+// Settings says which movie search is in use, and what is missing without
+// Radarr or TMDb (decision D98).
+func TestSettingsNamesTheMovieSearch(t *testing.T) {
+	b := newBackend()
+	srv := newServer(t, b)
+	if _, body := get(t, srv, "/settings"); !strings.Contains(body, "<span>Movie search</span><span>Radarr</span>") || strings.Contains(body, "no posters") {
+		t.Error("Radarr's search isn't named")
+	}
+	b.search = app.SearchDiscDB
+	if _, body := get(t, srv, "/settings"); !strings.Contains(body, "film list only") || !strings.Contains(body, "There are no posters") {
+		t.Error("the gaps without a search aren't explained")
 	}
 }

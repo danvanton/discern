@@ -1,8 +1,11 @@
 package jobs
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/danvanton/discern/internal/lang"
 	"github.com/danvanton/discern/internal/makemkv"
@@ -62,6 +65,31 @@ type Movie struct {
 	// (TMDb's), or 0 when unknown. A main title well under it suggests the
 	// disc holds one part of the film (decision D75).
 	Runtime int `json:"runtime,omitempty"`
+}
+
+// Limits on a movie typed in by hand (decision D106).
+const (
+	MaxMovieTitle = 200 // characters
+	MinMovieYear  = 1870
+	MaxMovieYear  = 2200
+)
+
+// Validate checks a movie chosen for a job: it has a TMDb id, or a title
+// typed in by hand (decision D106); a typed title is text of a bounded
+// length, and a year, if any, is plausible.
+func (m Movie) Validate() error {
+	t := strings.TrimSpace(m.Title)
+	switch {
+	case m.TMDbID < 0:
+		return fmt.Errorf("%d isn't a TMDb id", m.TMDbID)
+	case m.TMDbID == 0 && t == "":
+		return errors.New("the movie needs a TMDb id or a title")
+	case !utf8.ValidString(m.Title) || utf8.RuneCountInString(t) > MaxMovieTitle:
+		return fmt.Errorf("the movie's title isn't text of up to %d characters", MaxMovieTitle)
+	case m.Year != 0 && (m.Year < MinMovieYear || m.Year > MaxMovieYear):
+		return fmt.Errorf("%d isn't a film's year", m.Year)
+	}
+	return nil
 }
 
 // Target is an import target (decision D96).

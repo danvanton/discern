@@ -15,6 +15,7 @@ import (
 
 	"github.com/danvanton/discern/internal/discdb"
 	"github.com/danvanton/discern/internal/drive"
+	"github.com/danvanton/discern/internal/identify"
 	"github.com/danvanton/discern/internal/importer"
 	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/lang"
@@ -78,6 +79,11 @@ type Steps struct {
 	// AutoImport, if set, returns the Settings page's auto-import mode
 	// (decision D63). Unset, every disc waits for the user.
 	AutoImport func(ctx context.Context) (settings.AutoImport, error)
+	// Search, if set, is the movie search Identify uses: Radarr's lookup or
+	// TMDb's (decision D98). TheDiscDB's film list isn't one: a disc's name
+	// finding a film there would echo the disc match, not confirm it.
+	Search identify.Search
+
 	// Target, if set, returns the import target new jobs take (decision
 	// D96), or why it isn't ready (App.Target). Select checks the target
 	// for the film with it; unset, auto-import never acts.
@@ -260,14 +266,30 @@ func (s *Steps) trayGeneration(drive string) (uint64, bool) {
 	return s.Tray.Generation(drive)
 }
 
-// Identify finds the movie from the disc's name through Radarr's lookup.
-// Without Radarr there is no search yet: the user picks the movie, or
-// TheDiscDB names a disc it knows.
+// Identify finds the movie from the disc's names with the movie search
+// (identify.FromDisc). Without one it finds none: TheDiscDB names a disc it
+// knows at the select step, and the user picks the movie for any other
+// (decision D98).
 func (s *Steps) Identify(ctx context.Context, j *jobs.Job) (*jobs.Movie, error) {
-	if s.radarr == nil {
+	if s.Search == nil {
 		return nil, nil
 	}
-	return s.radarr.Identify(ctx, j)
+	if j.Disc == nil {
+		return nil, errors.New("no scan to identify the disc from")
+	}
+	f, err := identify.FromDisc(ctx, s.Search, j.Disc.Name, j.Disc.Volume)
+	if f == nil {
+		return nil, err
+	}
+	if f.Runtime == 0 {
+		// TMDb's search has no runtimes; its details do. The runtime is only
+		// a clue for a movie split across discs (decision D75), so a failed
+		// lookup leaves it unknown rather than failing the step.
+		if d, err := s.Search.ByTMDb(ctx, f.TMDbID); err == nil && d.TMDbID == f.TMDbID {
+			f.Runtime = d.Runtime
+		}
+	}
+	return &jobs.Movie{TMDbID: f.TMDbID, Title: f.Title, Year: f.Year, Runtime: f.Runtime}, nil
 }
 
 // Rip saves each chosen title. makemkvcon needs an empty folder per rip (the

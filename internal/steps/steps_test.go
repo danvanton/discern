@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/danvanton/discern/internal/settings"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -17,10 +16,12 @@ import (
 
 	"github.com/danvanton/discern/internal/discdb"
 	"github.com/danvanton/discern/internal/drive"
+	"github.com/danvanton/discern/internal/identify"
 	"github.com/danvanton/discern/internal/importer"
 	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/makemkv"
 	"github.com/danvanton/discern/internal/makemkv/fake"
+	"github.com/danvanton/discern/internal/settings"
 )
 
 // TestMain lets the test binary play makemkvcon (see internal/makemkv).
@@ -855,5 +856,50 @@ func TestLossless(t *testing.T) {
 		if lossless(codec) != want {
 			t.Errorf("lossless(%q) = %v; want %v", codec, !want, want)
 		}
+	}
+}
+
+// fakeSearch is a movie search like TMDb's: results without runtimes, which
+// its details have.
+type fakeSearch struct {
+	found      []identify.Found
+	details    map[int]identify.Found
+	detailsErr error
+}
+
+func (f fakeSearch) Search(context.Context, string) ([]identify.Found, error) { return f.found, nil }
+func (f fakeSearch) ByTMDb(_ context.Context, id int) (*identify.Found, error) {
+	if f.detailsErr != nil {
+		return nil, f.detailsErr
+	}
+	d, ok := f.details[id]
+	if !ok {
+		return nil, fmt.Errorf("no movie %d", id)
+	}
+	return &d, nil
+}
+
+// Identify uses the movie search it is given, takes the runtime from the
+// details when the search has none, and finds nothing without a search.
+func TestIdentifyUsesTheSearch(t *testing.T) {
+	j := &jobs.Job{Disc: &makemkv.Disc{Name: "Star Trek III: The Search for Spock", Volume: "STAR_TREK_III_TSFS_UHD"}}
+	s := New(nil, nil, nil)
+	if m, err := s.Identify(ctx, j); m != nil || err != nil {
+		t.Errorf("without a search: %+v, %v", m, err)
+	}
+	spock := identify.Found{TMDbID: 157, Title: "Star Trek III: The Search for Spock", Year: 1984}
+	withRuntime := spock
+	withRuntime.Runtime = 105
+	s.Search = fakeSearch{found: []identify.Found{spock}, details: map[int]identify.Found{157: withRuntime}}
+	m, err := s.Identify(ctx, j)
+	if err != nil || m == nil || *m != (jobs.Movie{TMDbID: 157, Title: spock.Title, Year: 1984, Runtime: 105}) {
+		t.Errorf("with a search: %+v, %v", m, err)
+	}
+	s.Search = fakeSearch{found: []identify.Found{spock}, detailsErr: errors.New("TMDb answered 500")}
+	if m, err := s.Identify(ctx, j); err != nil || m == nil || m.TMDbID != 157 || m.Runtime != 0 {
+		t.Errorf("details failing: %+v, %v", m, err)
+	}
+	if _, err := s.Identify(ctx, &jobs.Job{}); err == nil {
+		t.Error("identified a job without a scan")
 	}
 }
