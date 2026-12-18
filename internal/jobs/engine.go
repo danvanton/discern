@@ -80,6 +80,16 @@ type Engine struct {
 	// version tries Direct again. "" for a development makemkvcon.
 	MakeMKVVersion string
 
+	// Target, if set, returns the import target a job takes when it is
+	// approved or auto-import rips it (decision D104), or why that target
+	// isn't ready, which refuses the approval. Unset, jobs take Radarr.
+	Target func(ctx context.Context) (Target, error)
+	// Has, if set, says why target t can't take the movie because it
+	// already has it, or "" (decision D105): Approve refuses then, before
+	// an hour of ripping. An error (the target couldn't be asked) refuses
+	// too.
+	Has func(ctx context.Context, t Target, m Movie) (string, error)
+
 	mu      sync.Mutex
 	running map[int64]*run
 }
@@ -190,6 +200,12 @@ func (e *Engine) step(ctx context.Context, j *Job) error {
 				j.Note = "not ripped on its own: there is no movie to import it as"
 				return e.move(ctx, j, NeedsYou, j.Note)
 			}
+			t, err := e.target(ctx)
+			if err != nil {
+				j.Note = "not ripped on its own: " + err.Error()
+				return e.move(ctx, j, NeedsYou, j.Note)
+			}
+			j.Target = t
 			// The note says so on the job's page, not only in its history.
 			j.Note = "ripped without asking (auto-import): " + sel.Reason
 			return e.move(ctx, j, Ripping, j.Note)
@@ -454,14 +470,31 @@ func (e *Engine) Approve(ctx context.Context, id int64, titles []int, movie *Mov
 		return err
 	}
 	if movie != nil {
-		if movie.TMDbID <= 0 {
-			return errors.New("the movie needs a TMDb id")
+		if err := movie.Validate(); err != nil {
+			return err
 		}
 		j.Movie = movie
 	}
 	if j.Movie == nil {
 		return ErrNoMovie
 	}
+	target, err := e.target(ctx)
+	if err != nil {
+		return err
+	}
+	if j.Movie.TMDbID == 0 && target == TargetRadarr {
+		return errors.New("Radarr needs the movie's TMDb id: choose it with the search, or import into the library")
+	}
+	if e.Has != nil {
+		why, err := e.Has(ctx, target, *j.Movie)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			return targetHasError(why)
+		}
+	}
+	j.Target = target
 	opened := int64(0) // a set this approval started, closed again if it fails
 	switch {
 	case part != nil && *part == (Part{}):
@@ -469,6 +502,10 @@ func (e *Engine) Approve(ctx context.Context, id int64, titles []int, movie *Mov
 	case part != nil:
 		if err := part.Validate(); err != nil {
 			return err
+		}
+		if j.Movie.TMDbID == 0 {
+			// A set is found by its film's id (decision D78).
+			return errors.New("a movie split across discs needs its TMDb id, to find its other discs")
 		}
 		set, created, err := e.store.OpenSet(ctx, j.Movie.TMDbID, part.Of)
 		if err != nil {
@@ -493,7 +530,11 @@ func (e *Engine) Approve(ctx context.Context, id int64, titles []int, movie *Mov
 		sel.Agreed = &agreed
 	}
 	j.Titles, j.Note, j.Languages, j.Strategy = slices.Clone(titles), "", langs, s
-	note := fmt.Sprintf("approved titles %v", titles)
+	into := "Radarr"
+	if j.Target == TargetLibrary {
+		into = "the library"
+	}
+	note := fmt.Sprintf("approved titles %v into %s", titles, into)
 	if j.Part != nil {
 		note += fmt.Sprintf(" as part %d of %d", j.Part.Number, j.Part.Of)
 	}
@@ -501,6 +542,28 @@ func (e *Engine) Approve(ctx context.Context, id int64, titles []int, movie *Mov
 		note += " with backup + remux"
 	}
 	return e.dropSet(ctx, opened, e.move(ctx, j, Ripping, note))
+}
+
+// targetHasError is ErrTargetHasMovie in the target's own words ("the
+// library already has Alien (1979)").
+type targetHasError string
+
+func (e targetHasError) Error() string        { return string(e) }
+func (e targetHasError) Is(target error) bool { return target == ErrTargetHasMovie }
+
+// target is the import target a job takes now (decision D104).
+func (e *Engine) target(ctx context.Context) (Target, error) {
+	if e.Target == nil {
+		return TargetRadarr, nil
+	}
+	t, err := e.Target(ctx)
+	if err != nil {
+		return "", fmt.Errorf("the import target isn't ready: %w", err)
+	}
+	if err := t.Validate(); err != nil {
+		return "", err
+	}
+	return t, nil
 }
 
 // takePart checks that j's part number is free in its set: held by no other

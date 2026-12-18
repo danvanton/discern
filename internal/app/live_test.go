@@ -160,6 +160,13 @@ func TestAPageViewFetchesAMissingPoster(t *testing.T) {
 		asked.Add(1)
 		return "", errors.New("radarr is down")
 	}, nil)
+	// TheDiscDB's film list alone has no posters: nothing is asked.
+	a.Poster(603)
+	a.Wait(5 * time.Second)
+	if asked.Load() != 0 {
+		t.Fatalf("asked for a poster %d times with TheDiscDB's list alone", asked.Load())
+	}
+	a.searchSrc = SearchRadarr
 	if _, _, ok := a.Poster(603); ok {
 		t.Fatal("a poster that was never fetched")
 	}

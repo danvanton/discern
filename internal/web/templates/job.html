@@ -173,8 +173,10 @@
 {{end}}
 <form method="post" action="/jobs/{{$id}}/approve" class="review">
   <input type="hidden" name="tmdb_id" value="{{if $rv.Movie}}{{$rv.Movie}}{{end}}">
+  {{with $rv.Typed}}<input type="hidden" name="movie_name" value="{{.Title}}"><input type="hidden" name="movie_year" value="{{if .Year}}{{.Year}}{{end}}">{{end}}
   <h2 class="visually-hidden">Titles to rip</h2>
   {{with $rv.Decision}}
+  {{with .Has}}<p class="alert" role="alert">{{sentence .}} Discern never replaces a film, so a rip of this disc couldn't be imported. Move the other copy away first, or choose another movie.</p>{{end}}
   <div class="decision">
     <p class="small"><span class="badge {{.Class}}">{{.Badge}}</span>{{with .Summary}} {{sentence .}}{{end}}</p>
     {{with .Holds}}<ul class="holds">{{range .}}<li>{{sentence .}}</li>{{end}}</ul>{{end}}
@@ -183,6 +185,8 @@
   {{else}}{{if and .Job.Note (ne (print .Job.Strategy) "backup")}}<p class="muted small">Suggested because {{.Job.Note}}.</p>{{end}}{{end}}
   {{range $rv.Groups.Main}}{{template "titlerow" .}}{{else}}<p class="muted small">No title is chosen yet: tick the movie under the other titles.</p>{{end}}
 
+  {{with $rv.TargetProblem}}<p class="alert" role="alert">Nothing can be approved now: {{sentence .}} Check the Settings page.</p>
+  {{else}}<p class="muted small target">Goes into {{if eq (print $rv.Target) "library"}}your library folder{{else}}Radarr{{end}} (<a href="/settings">change</a>).</p>{{end}}
   {{if eq (print .Job.Strategy) "backup"}}<button type="submit" name="strategy" value="direct" class="primary">Rip directly</button>
   {{else}}<button type="submit" class="primary">Rip and import</button>{{end}}
 
@@ -263,12 +267,12 @@
     {{if .Poster}}<img class="poster" src="/posters/{{.TMDbID}}" alt="" width="780" height="1170">{{else}}<span class="poster none" aria-hidden="true"></span>{{end}}
     <div>
       <p class="card-title">{{.Title}}</p>
-      <p class="muted small">{{if .Year}}{{.Year}} · {{end}}TMDb {{.TMDbID}}</p>
-      <p class="small">Chosen here: it is saved when you rip. <a href="/jobs/{{$id}}">Keep {{movieName $.Job.Movie}}</a></p>
+      <p class="muted small">{{if .Year}}{{.Year}} · {{end}}{{if .TMDbID}}TMDb {{.TMDbID}}{{else}}typed in, no TMDb id{{end}}</p>
+      <p class="small">Chosen here: it is saved when you rip. {{with $.Job.Movie}}<a href="/jobs/{{$id}}">Keep {{movieName .}}</a>{{else}}<a href="/jobs/{{$id}}">Undo</a>{{end}}</p>
     </div>
   </div>
   {{else}}{{with $.Job.Movie}}
-  <p class="kv"><span>Movie</span><span><strong>{{movieName .}}</strong> <span class="muted small">TMDb {{.TMDbID}}</span></span></p>
+  <p class="kv"><span>Movie</span><span><strong>{{movieName .}}</strong> <span class="muted small">{{if .TMDbID}}TMDb {{.TMDbID}}{{else}}no TMDb id{{end}}</span></span></p>
   {{else}}
   <p class="note">Discern couldn't tell which movie this is. Search for it below.</p>
   {{end}}{{end}}
@@ -277,7 +281,7 @@
   <details class="search"{{if or $rv.Search (not .Job.Movie)}} open{{end}}>
     <summary>{{if .Job.Movie}}Wrong movie? Search{{else}}Find the movie{{end}}</summary>
     <form method="get" action="/jobs/{{$id}}" role="search" class="search-form">
-      <input name="q" aria-label="Movie name" placeholder="Movie name" maxlength="100" value="{{with $rv.Search}}{{.Query}}{{end}}">
+      <input name="q" aria-label="Movie name" placeholder="{{if $rv.Offline}}Movie name, in TheDiscDB's list{{else}}Movie name{{end}}" maxlength="100" value="{{with $rv.Search}}{{.Query}}{{end}}">
       <button type="submit">Search</button>
     </form>
     {{with $rv.Search}}
@@ -291,7 +295,20 @@
       </a></li>
       {{end}}
     </ul>
-    {{else}}<p class="muted">No movie matches “{{.Query}}”.</p>{{end}}
+    {{else}}<p class="muted">No movie matches “{{.Query}}”{{if $rv.Offline}} in TheDiscDB's list{{end}}.</p>{{end}}
+    {{end}}
+    {{if $rv.Offline}}
+    {{/* Without Radarr or a TMDb token the search knows only TheDiscDB's
+         films, so any other film is typed in (D98, D106). */}}
+    <details class="by-id"{{if $rv.TypedForm.Name}} open{{end}}>
+      <summary>Not in the list? Type its title and year</summary>
+      <form method="get" action="/jobs/{{$id}}" class="search-form">
+        <input name="name" aria-label="Title" placeholder="Title" maxlength="200" value="{{$rv.TypedForm.Name}}">
+        <input name="year" aria-label="Year" inputmode="numeric" pattern="[0-9]*" placeholder="Year" maxlength="4" class="year" value="{{$rv.TypedForm.Year}}">
+        <button type="submit">Use this title</button>
+      </form>
+      <p class="muted small">The library names it “Title (Year)” without an id, and Plex or Jellyfin match it by title and year. Searching needs Radarr or a TMDb token (DISCERN_TMDB_TOKEN).</p>
+    </details>
     {{end}}
     <details class="by-id">
       <summary>Know its TMDb id?</summary>

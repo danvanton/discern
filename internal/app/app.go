@@ -21,6 +21,7 @@ import (
 
 	"github.com/danvanton/discern/internal/discdb"
 	"github.com/danvanton/discern/internal/drive"
+	"github.com/danvanton/discern/internal/identify"
 	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/makemkv"
 	"github.com/danvanton/discern/internal/poster"
@@ -34,8 +35,23 @@ import (
 type App struct {
 	store  *store.Store
 	engine *jobs.Engine
-	radarr *radarr.Client
+	radarr *radarr.Client // nil when Radarr isn't set up
 	log    *slog.Logger
+
+	// The movie search (decision D98) and which one it is; TheDiscDB's
+	// film list until UseSearch sets another.
+	movies    identify.Search
+	searchSrc string
+
+	// LibraryDir is the Library target's folder, "" when it isn't set up;
+	// StagingDir is where rips wait. They must share a filesystem for the
+	// Library target (decision D101), which SameFilesystem checks
+	// (samefs.Check; tests replace it).
+	LibraryDir, StagingDir string
+	SameFilesystem         func(a, b string) (bool, error)
+	// When the library check last passed; kept a minute (libraryReady).
+	libMu sync.Mutex
+	libOK time.Time
 
 	// Drives are the device paths Discern manages.
 	Drives []string
@@ -84,9 +100,11 @@ const liveFresh = 2 * time.Minute
 
 // New returns an App whose job runs stop when base is cancelled.
 func New(base context.Context, st *store.Store, engine *jobs.Engine, rc *radarr.Client, log *slog.Logger) *App {
-	return &App{store: st, engine: engine, radarr: rc, log: log, base: base,
+	a := &App{store: st, engine: engine, radarr: rc, log: log, base: base,
 		pending: map[string]bool{}, pendingAt: map[string]uint64{}, readAt: map[string]uint64{},
 		live: map[string]liveEntry{}, scan: map[string]scanEntry{}}
+	a.movies, a.searchSrc = discdbSearch{index: a.DiscIndex}, SearchDiscDB
+	return a
 }
 
 // start runs a job in the background. A job already running is left alone.
@@ -448,7 +466,8 @@ const RecentShown = 20
 func (a *App) fetchPoster(m *jobs.Movie) {
 	// Nothing new starts once shutdown has begun: Wait may already be
 	// waiting, and a page can still ask for a poster then.
-	if a.Posters == nil || m == nil || m.TMDbID <= 0 || a.base.Err() != nil {
+	// TheDiscDB's film list has no posters (decision D98): nothing to ask.
+	if a.Posters == nil || m == nil || m.TMDbID <= 0 || a.searchSrc == SearchDiscDB || a.base.Err() != nil {
 		return
 	}
 	a.wg.Add(1)
@@ -478,7 +497,7 @@ func (a *App) SearchMovies(ctx context.Context, term string) ([]jobs.Movie, erro
 	if utf8.RuneCountInString(term) > maxSearchTerm {
 		return nil, fmt.Errorf("the search is over %d characters", maxSearchTerm)
 	}
-	found, err := a.radarr.Lookup(ctx, term)
+	found, err := a.movies.Search(ctx, term)
 	if err != nil {
 		return nil, err
 	}
@@ -488,8 +507,8 @@ func (a *App) SearchMovies(ctx context.Context, term string) ([]jobs.Movie, erro
 		if m.TMDbID <= 0 || len(out) == maxSearchResults {
 			continue
 		}
-		out = append(out, jobs.Movie{TMDbID: m.TMDbID, Title: m.Title, Year: m.Year, Runtime: m.Minutes()})
-		if a.Posters == nil || a.base.Err() != nil || m.PosterURL() == "" {
+		out = append(out, jobs.Movie{TMDbID: m.TMDbID, Title: m.Title, Year: m.Year, Runtime: m.Runtime})
+		if a.Posters == nil || a.base.Err() != nil || m.Poster == "" {
 			continue
 		}
 		// On the app's context, tracked by a.wg, so shutdown waits for it and
@@ -500,7 +519,7 @@ func (a *App) SearchMovies(ctx context.Context, term string) ([]jobs.Movie, erro
 			defer a.wg.Done()
 			defer wg.Done()
 			a.Posters.FetchFrom(a.base, id, raw) // logs its own failure
-		}(m.TMDbID, m.PosterURL())
+		}(m.TMDbID, m.Poster)
 	}
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
@@ -512,17 +531,17 @@ func (a *App) SearchMovies(ctx context.Context, term string) ([]jobs.Movie, erro
 	return out, nil
 }
 
-// PosterURL is the poster's address according to Radarr's lookup, for
-// poster.Cache.
+// PosterURL is the poster's address according to the movie search, for
+// poster.Cache. TheDiscDB's film list has none (decision D98).
 func (a *App) PosterURL(ctx context.Context, tmdbID int) (string, error) {
-	m, err := a.radarr.LookupTMDb(ctx, tmdbID)
+	m, err := a.movies.ByTMDb(ctx, tmdbID)
 	if err != nil {
 		return "", err
 	}
-	if u := m.PosterURL(); u != "" {
-		return u, nil
+	if m.Poster != "" {
+		return m.Poster, nil
 	}
-	return "", fmt.Errorf("radarr's lookup has no poster for %s", m.Title)
+	return "", fmt.Errorf("%s has no poster for %s", a.searchSrc, m.Title)
 }
 
 // Poster returns the cached poster for a movie, if there is one. A missing
@@ -656,11 +675,11 @@ func (a *App) SetJobs(ctx context.Context, set int64) ([]*jobs.Job, error) {
 // LookupMovie finds a movie by TMDb id, for the user correcting an
 // identification.
 func (a *App) LookupMovie(ctx context.Context, tmdbID int) (*jobs.Movie, error) {
-	m, err := a.radarr.LookupTMDb(ctx, tmdbID)
+	m, err := a.movies.ByTMDb(ctx, tmdbID)
 	if err != nil {
 		return nil, err
 	}
-	return &jobs.Movie{TMDbID: m.TMDbID, Title: m.Title, Year: m.Year, Runtime: m.Minutes()}, nil
+	return &jobs.Movie{TMDbID: m.TMDbID, Title: m.Title, Year: m.Year, Runtime: m.Runtime}, nil
 }
 
 // Reads, passed through to the store for the web UI.
@@ -698,10 +717,24 @@ func (a *App) Health(ctx context.Context) []Check {
 	} else {
 		out = append(out, Check{"makemkvcon", true, p})
 	}
-	if s, err := a.radarr.SystemStatus(ctx); err != nil {
-		out = append(out, Check{"radarr", false, err.Error()})
-	} else {
-		out = append(out, Check{"radarr", true, "version " + s.Version})
+	// Each import target set up is checked (decision D96).
+	if a.radarr != nil {
+		if s, err := a.radarr.SystemStatus(ctx); err != nil {
+			out = append(out, Check{"radarr", false, err.Error()})
+		} else {
+			out = append(out, Check{"radarr", true, "version " + s.Version})
+		}
+	}
+	// The library only while it is where rips go: a folder set up only for
+	// the filesystem check, or for later, doesn't make Discern unready.
+	// (Radarr is checked whenever it is set up: it is the movie search
+	// for either target, decision D98.)
+	if st, err := a.store.Settings(ctx); err == nil && a.LibraryDir != "" && a.targetOf(st) == jobs.TargetLibrary {
+		if err := a.libraryReady(); err != nil {
+			out = append(out, Check{"library", false, err.Error()})
+		} else {
+			out = append(out, Check{"library", true, a.LibraryDir})
+		}
 	}
 	return out
 }
@@ -723,6 +756,7 @@ func (a *App) knows(drive string) bool {
 func (a *App) ConnectSelect(s *steps.Steps) {
 	s.Index = a.DiscIndex
 	s.AutoImport = a.AutoImportMode
+	s.Target = a.Target
 }
 
 // AutoImportMode is the Settings page's auto-import mode, for the select
@@ -742,10 +776,30 @@ func (a *App) Settings(ctx context.Context) (settings.Settings, error) { return 
 
 // SaveSettings checks and saves the Settings page. The language choice
 // reaches MakeMKV at the next rip.
+//
+// A newly chosen import target must be ready (decision D96); the one the
+// saved settings already choose is kept even when it isn't, so the rest of
+// the page can still be saved while, say, the library's mount is fixed.
+// With no target saved, the page shows the one set up as chosen; posting
+// that back keeps it unsaved, so setting up Radarr later still makes it
+// the default.
 func (a *App) SaveSettings(ctx context.Context, st settings.Settings) error {
 	if st.Languages != nil {
 		if err := st.Languages.Validate(); err != nil {
 			return err
+		}
+	}
+	if err := st.Naming.Validate(); err != nil {
+		return err
+	}
+	if st.Target != "" {
+		saved, err := a.store.Settings(ctx)
+		if err == nil && saved.Target == "" && st.Target == a.targetOf(saved) {
+			st.Target = ""
+		} else if err != nil || saved.Target != st.Target {
+			if err := a.TargetReady(st.Target); err != nil {
+				return fmt.Errorf("%s can't be chosen: %w", st.Target.Name(), err)
+			}
 		}
 	}
 	return a.store.SaveSettings(ctx, st)

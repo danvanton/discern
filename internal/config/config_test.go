@@ -104,8 +104,7 @@ func TestProblemsAreAllReported(t *testing.T) {
 		t.Fatal("loaded a config with nothing set")
 	}
 	for _, want := range []string{
-		"DISCERN_RADARR_URL is required", "DISCERN_RADARR_API_KEY is required",
-		"DISCERN_RADARR_ROOT_FOLDER is required", "DISCERN_USERNAME is required",
+		"set up an import target", "DISCERN_USERNAME is required",
 		"not a duration", "not true or false", "DISCERN_PASSWORD or DISCERN_PASSWORD_FILE, not both",
 	} {
 		if !strings.Contains(err.Error(), want) {
@@ -220,4 +219,56 @@ func TestDiscDBURL(t *testing.T) {
 	if _, err := Load(env(with(map[string]string{"DISCERN_DISCDB_URL": "http://example.com/i.json.gz"})), files(nil)); err == nil {
 		t.Error("a plain-http index address was accepted")
 	}
+}
+
+// Each target is optional, but one is needed, and Radarr's settings come all
+// or none (decisions D96, D97).
+func TestImportTargets(t *testing.T) {
+	noRadarr := map[string]string{"DISCERN_RADARR_URL": "", "DISCERN_RADARR_API_KEY": "", "DISCERN_RADARR_ROOT_FOLDER": ""}
+	merge := func(ms ...map[string]string) map[string]string {
+		out := map[string]string{}
+		for _, m := range ms {
+			for k, v := range m {
+				out[k] = v
+			}
+		}
+		return out
+	}
+	t.Run("library only", func(t *testing.T) {
+		c, err := Load(env(with(merge(noRadarr, map[string]string{"DISCERN_LIBRARY_DIR": "/media/movies"}))), files(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.HasRadarr() || c.LibraryDir != abs(t, "/media/movies") {
+			t.Errorf("HasRadarr %v, library %q", c.HasRadarr(), c.LibraryDir)
+		}
+	})
+	t.Run("radarr only", func(t *testing.T) {
+		c, err := Load(env(minimal), files(nil))
+		if err != nil || !c.HasRadarr() {
+			t.Fatalf("HasRadarr %v, err %v", c.HasRadarr(), err)
+		}
+	})
+	t.Run("neither", func(t *testing.T) {
+		_, err := Load(env(with(noRadarr)), files(nil))
+		if err == nil || !strings.Contains(err.Error(), "set up an import target") {
+			t.Errorf("err = %v", err)
+		}
+	})
+	t.Run("radarr half set", func(t *testing.T) {
+		_, err := Load(env(with(map[string]string{"DISCERN_RADARR_API_KEY": "", "DISCERN_LIBRARY_DIR": "/media/movies"})), files(nil))
+		if err == nil || !strings.Contains(err.Error(), "DISCERN_RADARR_API_KEY is required when any") {
+			t.Errorf("err = %v", err)
+		}
+	})
+	t.Run("tmdb token", func(t *testing.T) {
+		c, err := Load(env(with(map[string]string{"DISCERN_TMDB_TOKEN_FILE": "/run/secrets/tmdb"})),
+			files(map[string]string{"/run/secrets/tmdb": "eyJtoken\n"}))
+		if err != nil || c.TMDbToken != "eyJtoken" {
+			t.Errorf("token %q, err %v", c.TMDbToken, err)
+		}
+		if _, err := Load(env(with(map[string]string{"DISCERN_TMDB_TOKEN": "a", "DISCERN_TMDB_TOKEN_FILE": "/x"})), files(nil)); err == nil {
+			t.Error("both the token and its file were accepted")
+		}
+	})
 }

@@ -2,6 +2,7 @@ package steps
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/danvanton/discern/internal/jobs"
@@ -22,17 +23,32 @@ func (s *Steps) Select(ctx context.Context, j *jobs.Job) (jobs.Selection, error)
 		}
 	}
 	sel := selector.Decide(in)
-	s.auto(ctx, in, &sel)
+	// The target already having the film is checked before the rip, so the
+	// review page can say so and auto-import doesn't rip it (decision D105).
+	movie := j.Movie
+	if movie == nil {
+		movie = sel.Movie
+	}
+	targetWhy := "there is no movie to look for in the import target"
+	if movie != nil {
+		var has bool
+		targetWhy, has = s.targetHas(ctx, *movie)
+		if has {
+			sel.Has = targetWhy
+		}
+	}
+	s.auto(ctx, in, &sel, targetWhy)
 	return sel, nil
 }
 
 // auto applies the Settings page's auto-import mode (decisions D60-D63).
 // Off, nothing changes. Otherwise a sure choice (selector.Unsure) for a
-// movie Radarr doesn't have yet is marked Auto when the mode is on, or
-// Trial when it is on trial; anything else gets the reason as Wait. Every
-// doubt fails closed: settings that can't be read, or a Radarr that can't
-// be asked, leave the job waiting for the user, never ripping.
-func (s *Steps) auto(ctx context.Context, in selector.Input, sel *jobs.Selection) {
+// movie the import target doesn't have yet (targetWhy empty) is marked Auto
+// when the mode is on, or Trial when it is on trial; anything else gets the
+// reason as Wait. Every doubt fails closed: settings that can't be read, or
+// a target that can't be asked, leave the job waiting for the user, never
+// ripping.
+func (s *Steps) auto(ctx context.Context, in selector.Input, sel *jobs.Selection, targetWhy string) {
 	if s.AutoImport == nil {
 		return
 	}
@@ -51,8 +67,8 @@ func (s *Steps) auto(ctx context.Context, in selector.Input, sel *jobs.Selection
 		sel.Wait = why
 		return
 	}
-	if why := s.inRadarr(ctx, sel.Movie); why != "" {
-		sel.Wait = why
+	if targetWhy != "" {
+		sel.Wait = targetWhy
 		return
 	}
 	if mode == settings.AutoTrial {
@@ -62,20 +78,72 @@ func (s *Steps) auto(ctx context.Context, in selector.Input, sel *jobs.Selection
 	sel.Auto = true
 }
 
-// inRadarr says why m can't be imported without asking because of
-// Radarr's library, or "" when Radarr doesn't have it yet.
-func (s *Steps) inRadarr(ctx context.Context, m *jobs.Movie) string {
-	if s.HasMovie == nil {
-		return "Radarr can't be asked whether it has this movie"
+// targetHas says why m can't be imported without asking because of the
+// import target chosen on the Settings page (decisions D61, D100), or ""
+// when the target is ready and doesn't have it yet. has is true when the
+// reason is that the target already has the film.
+func (s *Steps) targetHas(ctx context.Context, m jobs.Movie) (why string, has bool) {
+	if s.Target == nil {
+		return "the import target can't be read", false
 	}
-	has, err := s.HasMovie(ctx, m.TMDbID)
+	t, err := s.Target(ctx)
+	if err != nil {
+		return fmt.Sprintf("the import target isn't ready (%v)", err), false
+	}
+	why, err = s.Has(ctx, t, m)
+	if err != nil {
+		return err.Error(), false
+	}
+	return why, why != ""
+}
+
+// Has says why target t can't take m because it already has the film
+// ("Radarr already has Alien (1979)"), or "" when it doesn't (decisions
+// D61, D105). An error means it couldn't be asked. The engine asks it again
+// when the user approves.
+func (s *Steps) Has(ctx context.Context, t jobs.Target, m jobs.Movie) (string, error) {
+	who := targetNoun(t)
+	if s.HasMovie == nil {
+		return "", fmt.Errorf("%s can't be asked whether it has %s", who, m.Name())
+	}
+	has, err := s.HasMovie(ctx, t, m)
 	switch {
 	case err != nil:
-		return fmt.Sprintf("Radarr couldn't be asked whether it has %s (%v)", m.Name(), err)
+		return "", fmt.Errorf("%s couldn't be asked whether it has %s (%v)", who, m.Name(), err)
 	case has:
-		return fmt.Sprintf("Radarr already has %s", m.Name())
+		return fmt.Sprintf("%s already has %s", who, m.Name()), nil
 	}
-	return ""
+	return "", nil
+}
+
+// hasMovie asks t's importer whether it has m: Radarr whether it has a file
+// for it, the library whether a folder holds it (decision D107).
+func (s *Steps) hasMovie(ctx context.Context, t jobs.Target, m jobs.Movie) (bool, error) {
+	switch t {
+	case jobs.TargetRadarr:
+		if s.radarr == nil {
+			return false, errors.New("Radarr isn't set up")
+		}
+		if m.TMDbID <= 0 {
+			return false, errors.New("Radarr needs the movie's TMDb id")
+		}
+		return s.radarr.HasFile(ctx, m.TMDbID)
+	case jobs.TargetLibrary:
+		if s.library == nil {
+			return false, errors.New("the library folder isn't set up")
+		}
+		folder, err := s.library.Has(ctx, m)
+		return folder != "", err
+	}
+	return false, t.Validate()
+}
+
+// targetNoun names a target in a sentence.
+func targetNoun(t jobs.Target) string {
+	if t == jobs.TargetLibrary {
+		return "the library"
+	}
+	return "Radarr"
 }
 
 // SameDisc reports whether two scans are of the same disc: the same label

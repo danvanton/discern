@@ -44,6 +44,8 @@ var plainWords = map[string]plain{
 		"The languages kept may not be on this disc: check this disc's languages or the Settings page, then press Retry."},
 	jobs.KindVerifyLossless: {"The rip kept a language's audio but lost its lossless track.",
 		"The track selection dropped it, which is a Discern bug: please report it. Retry rips again the same way."},
+	jobs.KindInLibrary: {"Your library already has this film, so nothing was moved: Discern never replaces a film.",
+		"To keep this rip instead, move the old copy out of the library folder named under Details, then press Retry: the rip is kept, and only the import runs again."},
 }
 
 // plainSteps explain a failure named only by its step.
@@ -55,7 +57,7 @@ var plainSteps = map[string]plain{
 	"clear staging": {"The staging folder couldn't be emptied.", "Check the staging folder's permissions and free space, then press Retry."},
 	"rip":           {"The rip failed.", "The details below say why. Press Retry to rip again."},
 	"verify":        {"Checking the rip failed.", "The details below say why. Press Retry to check again."},
-	"import":        {"Radarr couldn't import the rip.", "Fix what the details below say in Radarr, then press Retry: the rip is kept, and only the import runs again."},
+	"import":        {"The import failed.", "Fix what the details below say, in Radarr or the library folder, then press Retry: the rip is kept, and only the import runs again."},
 }
 
 // explain says a failed job's failure in plain words. A job that failed

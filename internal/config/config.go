@@ -23,7 +23,7 @@ type Config struct {
 	Listen     string        // address for the web UI, e.g. ":8790"
 	DataDir    string        // database and other state
 	StagingDir string        // where rips wait to be imported; same filesystem as the library
-	LibraryDir string        // optional: the movie library as Discern sees it, to check the filesystem
+	LibraryDir string        // the Library target's folder (decision D97); optional when Radarr is set up
 	MakeMKVCon string        // path to makemkvcon; empty: Discern installs MakeMKV and uses that
 	MakeMKVDir string        // where Discern installs MakeMKV
 	AcceptEULA bool          // MAKEMKV_ACCEPT_EULA=yes: the user accepts MakeMKV's licence
@@ -37,6 +37,10 @@ type Config struct {
 	RadarrRootFolder     string // as Radarr sees it
 	RadarrStagingDir     string // StagingDir as Radarr sees it
 	RadarrQualityProfile string
+
+	// TMDbToken is TMDb's API Read Access Token, for the movie search when
+	// Radarr isn't set up (decision D98); empty: none.
+	TMDbToken string
 
 	Username     string // web UI login
 	Password     string
@@ -73,6 +77,7 @@ func Load(getenv Getenv, readFile ReadFile) (Config, error) {
 		RadarrAPIKey:         r.secret("DISCERN_RADARR_API_KEY"),
 		RadarrRootFolder:     r.str("DISCERN_RADARR_ROOT_FOLDER", ""),
 		RadarrQualityProfile: r.str("DISCERN_RADARR_QUALITY_PROFILE", "Any"),
+		TMDbToken:            r.secret("DISCERN_TMDB_TOKEN"),
 
 		Username: r.str("DISCERN_USERNAME", ""),
 		Password: r.secret("DISCERN_PASSWORD"),
@@ -105,9 +110,23 @@ func Load(getenv Getenv, readFile ReadFile) (Config, error) {
 		r.fail("DISCERN_RADARR_STAGING_DIR must be an absolute path, as Radarr sees it (got %q)", c.RadarrStagingDir)
 	}
 
-	r.require("DISCERN_RADARR_URL", c.RadarrURL)
-	r.require("DISCERN_RADARR_API_KEY", c.RadarrAPIKey)
-	r.require("DISCERN_RADARR_ROOT_FOLDER", c.RadarrRootFolder)
+	// Each import target is optional, but Discern needs one (decisions D96,
+	// D97). Radarr's settings come all or none: some of them set is a
+	// mistake, not a choice.
+	radarr := map[string]string{
+		"DISCERN_RADARR_URL":         c.RadarrURL,
+		"DISCERN_RADARR_API_KEY":     c.RadarrAPIKey,
+		"DISCERN_RADARR_ROOT_FOLDER": c.RadarrRootFolder,
+	}
+	if c.RadarrURL != "" || c.RadarrAPIKey != "" || c.RadarrRootFolder != "" {
+		for _, name := range []string{"DISCERN_RADARR_URL", "DISCERN_RADARR_API_KEY", "DISCERN_RADARR_ROOT_FOLDER"} {
+			if radarr[name] == "" {
+				r.fail("%s is required when any DISCERN_RADARR_ setting is set (Radarr's settings come all or none)", name)
+			}
+		}
+	} else if c.LibraryDir == "" {
+		r.fail("set up an import target: Radarr (DISCERN_RADARR_URL, DISCERN_RADARR_API_KEY, DISCERN_RADARR_ROOT_FOLDER), or a library folder (DISCERN_LIBRARY_DIR), or both")
+	}
 	if !c.NoAuth {
 		r.require("DISCERN_USERNAME", c.Username)
 		r.require("DISCERN_PASSWORD", c.Password)
@@ -129,6 +148,9 @@ func Load(getenv Getenv, readFile ReadFile) (Config, error) {
 	}
 	return c, nil
 }
+
+// HasRadarr reports whether Radarr is set up as an import target.
+func (c Config) HasRadarr() bool { return c.RadarrURL != "" }
 
 // FromEnvironment loads from the real environment.
 func FromEnvironment() (Config, error) { return Load(os.Getenv, os.ReadFile) }

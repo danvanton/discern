@@ -30,6 +30,10 @@ func (s *Store) Settings(ctx context.Context) (settings.Settings, error) {
 			target = &st.Languages
 		case "auto_import":
 			target = &st.AutoImport
+		case "target":
+			target = &st.Target
+		case "naming":
+			target = &st.Naming
 		default:
 			continue
 		}
@@ -59,7 +63,21 @@ func (s *Store) SaveSettings(ctx context.Context, st settings.Settings) error {
 	if err := st.AutoImport.Validate(); err != nil {
 		return err
 	}
-	values := map[string]any{"eject": st.Eject, "auto_import": st.AutoImport}
+	if st.Target != "" {
+		if err := st.Target.Validate(); err != nil {
+			return err
+		}
+	}
+	if err := st.Naming.Validate(); err != nil {
+		return err
+	}
+	values := map[string]any{"eject": st.Eject, "auto_import": st.AutoImport, "naming": st.Naming}
+	// No target removes the saved one: the app then picks the one set up.
+	if st.Target != "" {
+		values["target"] = st.Target
+	} else if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = 'target'`); err != nil {
+		return err
+	}
 	if st.Languages != nil {
 		values["languages"] = st.Languages
 	} else if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = 'languages'`); err != nil {

@@ -9,9 +9,29 @@
 <h1 class="page-title">Settings</h1>
 {{if .Error}}<p class="alert" role="alert">{{.Error}}</p>{{end}}
 {{if .Ignored}}<p class="saved" role="status">Saved. MakeMKV's default selection is on, so the chosen languages were not saved. Choose "Only the languages chosen below" to use them.</p>
-{{else if .Saved}}<p class="saved" role="status">Saved. Auto-import changes apply from the next disc, language changes from the next rip.</p>{{end}}
+{{else if .Saved}}<p class="saved" role="status">Saved. Import and auto-import changes apply from the next disc approved, language changes from the next rip.</p>{{end}}
 
 <form method="post" action="/settings" class="settings">
+  {{/* The import target (decisions D96, D97, D99, D104): a target that
+       isn't ready can't be chosen and says why; the one saved stays
+       selectable, so the rest of the page can still be saved. */}}
+  <h2>Import</h2>
+  <fieldset>
+    <legend>Where finished rips go</legend>
+    {{range .Targets}}<p class="choice"><label><input type="radio" name="target" value="{{.Target}}" id="target-{{.Target}}" {{if eq .Target $.Target}}checked{{end}} {{if and (not .Ready) (ne .Target $.Target)}}disabled{{end}}>
+      <span>{{if eq (print .Target) "library"}}Your library folder, named for Plex or Jellyfin{{else}}Radarr{{end}}{{if not .Ready}}<br><span class="muted small">Not ready: {{.Why}}.</span>{{end}}</span></label></p>
+    {{end}}
+  </fieldset>
+  <fieldset>
+    <legend>Library naming</legend>
+    <p class="choice"><label><input type="radio" name="naming" value="plex" {{if eq (print .Naming) "plex"}}checked{{end}}> <span>Plex: Alien (1979) {tmdb-348}</span></label></p>
+    <p class="choice"><label><input type="radio" name="naming" value="jellyfin" {{if eq (print .Naming) "jellyfin"}}checked{{end}}> <span>Jellyfin: Alien (1979) [tmdbid-348]</span></label></p>
+  </fieldset>
+  <p class="muted small">A disc goes where this says when you approve it, and stays with that choice. The library gets one folder per film, and Discern never replaces a film already there. Plex and Jellyfin find new folders with their own scans.</p>
+  {{/* The movie search is chosen at start from what is set up (D98). */}}
+  <p class="kv"><span>Movie search</span><span>{{if .Offline}}TheDiscDB's film list only{{else}}{{.Search}}{{end}}</span></p>
+  {{if .Offline}}<p class="muted small">Without Radarr or a TMDb token, Discern finds only the films TheDiscDB lists, and any other is typed in by title and year. There are no posters, no film lengths to spot a movie split across discs, and auto-import can't confirm a disc, so it always asks. Set DISCERN_TMDB_TOKEN (TMDb's API Read Access Token) for all of these.</p>{{end}}
+
   <h2>Auto-import</h2>
   <fieldset>
     <legend>When Discern is sure of a disc</legend>
@@ -19,7 +39,7 @@
     <p class="choice"><label><input type="radio" name="auto_import" value="trial" {{if eq (print .Settings.AutoImport) "trial"}}checked{{end}}> Ask me, and record what Discern would have done</label></p>
     <p class="choice"><label><input type="radio" name="auto_import" value="on" {{if eq (print .Settings.AutoImport) "on"}}checked{{end}}> Rip and import it without asking</label></p>
   </fieldset>
-  <p class="muted small">Discern is sure only of a disc TheDiscDB knows, whose own name finds the same movie, with nothing in doubt, and that Radarr doesn't have yet. Every other disc waits for you. Try the second choice first: the dashboard then shows how often you chose what Discern would have.</p>
+  <p class="muted small">Discern is sure only of a disc TheDiscDB knows, whose own name finds the same movie, with nothing in doubt, and that isn't where it would go already. Every other disc waits for you. Try the second choice first: the dashboard then shows how often you chose what Discern would have.</p>
 
   <h2>When a disc is done</h2>
   <p class="choice"><label><input type="checkbox" name="eject" value="on" {{if .Settings.Eject}}checked{{end}}> Open the tray</label></p>

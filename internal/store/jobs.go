@@ -22,7 +22,7 @@ var _ jobs.Store = (*Store)(nil)
 
 // The set's part count comes from disc_sets: a job only stores its set and
 // its part number.
-const jobColumns = `id, drive, state, disc, movie, titles, selection, languages, failure, note, failed_in, strategy, progress, created_at, updated_at,
+const jobColumns = `id, drive, state, disc, movie, titles, selection, languages, failure, note, failed_in, strategy, target, progress, created_at, updated_at,
 	set_id, part, (SELECT parts FROM disc_sets WHERE disc_sets.id = jobs.set_id)`
 
 func (s *Store) CreateJob(ctx context.Context, drive string) (*jobs.Job, error) {
@@ -304,9 +304,9 @@ func (s *Store) Move(ctx context.Context, j *jobs.Job, to jobs.State, note strin
 	// so a Move from an older copy of the job can't undo a newer value.
 	res, err := tx.ExecContext(ctx, `UPDATE jobs
 		SET state = ?, disc = ?, movie = ?, titles = ?, selection = ?, languages = ?, failure = ?, note = ?, failed_in = ?,
-		    strategy = ?, set_id = ?, part = ?, updated_at = ?
+		    strategy = ?, target = ?, set_id = ?, part = ?, updated_at = ?
 		WHERE id = ? AND state = ?`,
-		to, disc, movie, string(titles), selection, langs, failure, j.Note, j.FailedIn, j.Strategy, set, part, ms(now),
+		to, disc, movie, string(titles), selection, langs, failure, j.Note, j.FailedIn, j.Strategy, j.Target, set, part, ms(now),
 		j.ID, j.State)
 	if isUniqueViolation(err) {
 		// Three unique indexes guard jobs; SQLite names the columns of the
@@ -394,7 +394,7 @@ func scanJob(row interface{ Scan(...any) error }) (*jobs.Job, error) {
 	var created, updated int64
 	var set, part, parts sql.NullInt64
 	if err := row.Scan(&j.ID, &j.Drive, &j.State, &disc, &movie, &titles, &selection, &langs, &failure,
-		&j.Note, &j.FailedIn, &j.Strategy, &j.Progress, &created, &updated, &set, &part, &parts); err != nil {
+		&j.Note, &j.FailedIn, &j.Strategy, &j.Target, &j.Progress, &created, &updated, &set, &part, &parts); err != nil {
 		return nil, err
 	}
 	if set.Valid {

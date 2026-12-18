@@ -36,6 +36,8 @@ export FAKE_MAKEMKVCON='{"info":{"file":"testdata/makemkv/info-demo-small.txt"},
 
 Open http://127.0.0.1:18790 and press **Scan disc**. The demo disc is identified as The Matrix and title 0 is suggested. Press **Rip and import**: the progress bar runs for a few seconds, then the job imports into `dev/library` and shows **In Radarr**. The demo fetches The Matrix's poster from TMDb's image server; offline, the card shows the title's first letter instead.
 
+To try the Library target without Radarr, leave out the three `DISCERN_RADARR_` settings and `fake-radarr`, and set `DISCERN_LIBRARY_DIR=dev/library` (it must exist). Without a movie search the demo disc isn't recognised: on the review page, search for "matrix" in TheDiscDB's film list (downloaded a second after start) and pick The Matrix, or type a title and year. **Rip and import** then moves the file into `dev/library/The Matrix (1999) {tmdb-603}/`. Settings lets you pick Jellyfin's naming instead.
+
 To try the Backup + remux route as well, build `cmd/fake-mkvmerge`, put it on the `PATH` as `mkvmerge`, and add a `backup` scenario (for example `"backup":{"total_bytes":39845888,"playlists":["00800.mpls"]}`). On the review page, choose **Rip with backup + remux**.
 
 ## Run it with Docker
@@ -48,13 +50,13 @@ At the first start, Discern downloads MakeMKV's `makemkvcon` from makemkv.com in
 
 What the container needs to start is set with environment variables, below. Secrets can also come from a file: set `NAME_FILE` instead of `NAME`.
 
-Everything else is on the web UI's **Settings** page, saved in Discern's database: auto-import, whether to open the tray when a disc is done, and which audio and subtitle languages to keep (until you choose, MakeMKV's own default selection applies). Auto-import starts off. On trial, every disc still waits for you, and the dashboard shows how often you chose what Discern would have; on, a disc TheDiscDB knows, whose own name finds the same movie, with nothing in doubt and not yet in Radarr, is ripped and imported without asking. `DISCERN_EJECT` was replaced by the Settings page in v0.1.3; if it is still set, its value is copied to the page once.
+Everything else is on the web UI's **Settings** page, saved in Discern's database: where finished rips go (Radarr, or your library folder named for Plex or Jellyfin; a target whose settings aren't there can't be chosen, and the page says why), auto-import, whether to open the tray when a disc is done, and which audio and subtitle languages to keep (until you choose, MakeMKV's own default selection applies). Auto-import starts off. On trial, every disc still waits for you, and the dashboard shows how often you chose what Discern would have; on, a disc TheDiscDB knows, whose own name finds the same movie, with nothing in doubt and not yet where it would go, is ripped and imported without asking. `DISCERN_EJECT` was replaced by the Settings page in v0.1.3; if it is still set, its value is copied to the page once.
 
 | Variable | Default | |
 |---|---|---|
-| `DISCERN_RADARR_URL` | (required) | e.g. `http://radarr:7878` |
-| `DISCERN_RADARR_API_KEY` | (required) | or `_FILE` |
-| `DISCERN_RADARR_ROOT_FOLDER` | (required) | where Radarr adds new movies, as Radarr sees it |
+| `DISCERN_RADARR_URL` | (none) | e.g. `http://radarr:7878`. The three Radarr settings come all or none; Discern needs Radarr, a library folder, or both |
+| `DISCERN_RADARR_API_KEY` | (none) | or `_FILE` |
+| `DISCERN_RADARR_ROOT_FOLDER` | (none) | where Radarr adds new movies, as Radarr sees it |
 | `DISCERN_USERNAME`, `DISCERN_PASSWORD` | (required) | web UI login; the password needs at least 12 characters; or `_FILE` |
 | `DISCERN_API_KEY` | (none) | key for scripts reading `/api/v1/`, sent as `Authorization: Bearer <key>`; at least 24 characters; or `_FILE`. Without it, the API answers only a signed-in browser |
 | `DISCERN_SECURE_COOKIE` | `false` | mark the login cookie Secure; set it only when Discern is reached over HTTPS (a reverse proxy), or signing in stops working |
@@ -62,7 +64,8 @@ Everything else is on the web UI's **Settings** page, saved in Discern's databas
 | `DISCERN_DATA_DIR` | `/config` | the database |
 | `DISCERN_STAGING_DIR` | `/media/staging` | rips wait here; put it on the same filesystem as the library. Relative paths are made absolute |
 | `DISCERN_RADARR_STAGING_DIR` | same as staging | the staging folder as Radarr's container sees it; must be absolute |
-| `DISCERN_LIBRARY_DIR` | (none) | the movie library as Discern sees it; set it and Discern warns at start-up if staging is on another filesystem |
+| `DISCERN_LIBRARY_DIR` | (none) | the movie library as Discern sees it. It makes the Library target available: Discern names each film's folder and file for Plex or Jellyfin and moves the rip there itself, which needs staging on the same filesystem. Discern also warns at start-up when they aren't |
+| `DISCERN_TMDB_TOKEN` | (none) | TMDb's API Read Access Token (not the v3 API key), or `_FILE`. Without Radarr, it gives the movie search, posters and film lengths; without either, Discern finds only the films TheDiscDB lists, and any other is typed in by title and year |
 | `DISCERN_RADARR_QUALITY_PROFILE` | `Any` | profile for movies Discern adds (always unmonitored) |
 | `MAKEMKV_ACCEPT_EULA` | (none) | set to `yes` once you have read and accept [MakeMKV's licence](https://www.makemkv.com/eula/); until then Discern installs nothing and stops |
 | `MAKEMKV_KEY` | (none) | your MakeMKV key, written into MakeMKV's settings at start; or `_FILE` |

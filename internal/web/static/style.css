@@ -480,6 +480,7 @@ details.search { margin-top: 0.5rem; }
 details.search > summary, details.by-id > summary { cursor: pointer; color: var(--accent); padding: 0.3rem 0; }
 .search-form { display: flex; gap: 0.5rem; margin: 0.5rem 0; }
 .search-form input { flex: 1; min-width: 0; min-height: 2.5rem; }
+.search-form input.year { flex: 0 0 5rem; }
 .results { list-style: none; padding: 0; margin: 0.25rem 0 0.75rem; }
 .results a {
   display: flex; gap: 0.75rem; align-items: center;

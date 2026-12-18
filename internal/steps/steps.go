@@ -15,6 +15,7 @@ import (
 
 	"github.com/danvanton/discern/internal/discdb"
 	"github.com/danvanton/discern/internal/drive"
+	"github.com/danvanton/discern/internal/identify"
 	"github.com/danvanton/discern/internal/importer"
 	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/lang"
@@ -24,8 +25,9 @@ import (
 
 // Steps runs each job step against MakeMKV and Radarr.
 type Steps struct {
-	runner *makemkv.Runner
-	radarr *importer.Radarr
+	runner  *makemkv.Runner
+	radarr  *importer.Radarr  // nil when Radarr isn't set up
+	library *importer.Library // nil when there is no library folder
 
 	// Tray, if set, tells CheckDisc whether a drive's tray has changed since
 	// a job's scan (drive.Tracker does).
@@ -77,9 +79,19 @@ type Steps struct {
 	// AutoImport, if set, returns the Settings page's auto-import mode
 	// (decision D63). Unset, every disc waits for the user.
 	AutoImport func(ctx context.Context) (settings.AutoImport, error)
-	// HasMovie reports whether Radarr already has a file for the movie
-	// (decision D61). New sets it to Radarr's; tests replace it.
-	HasMovie func(ctx context.Context, tmdbID int) (bool, error)
+	// Search, if set, is the movie search Identify uses: Radarr's lookup or
+	// TMDb's (decision D98). TheDiscDB's film list isn't one: a disc's name
+	// finding a film there would echo the disc match, not confirm it.
+	Search identify.Search
+
+	// Target, if set, returns the import target new jobs take (decision
+	// D96), or why it isn't ready (App.Target). Select checks the target
+	// for the film with it; unset, auto-import never acts.
+	Target func(ctx context.Context) (jobs.Target, error)
+	// HasMovie reports whether target t already has the movie (decisions
+	// D61, D107). New sets it to ask the target's importer; tests replace
+	// it.
+	HasMovie func(ctx context.Context, t jobs.Target, m jobs.Movie) (bool, error)
 	// FreeSpace reads the space left on the filesystem holding a folder,
 	// for the backup's room check (decision D68). New sets the system's;
 	// tests replace it.
@@ -99,15 +111,15 @@ type Steps struct {
 
 var _ jobs.Steps = (*Steps)(nil)
 
-func New(runner *makemkv.Runner, radarr *importer.Radarr) *Steps {
+// New returns the steps. radarr and library are the import targets set up;
+// either may be nil.
+func New(runner *makemkv.Runner, radarr *importer.Radarr, library *importer.Library) *Steps {
 	s := &Steps{
-		runner: runner, radarr: radarr, scanned: map[int64]uint64{},
+		runner: runner, radarr: radarr, library: library, scanned: map[int64]uint64{},
 		ScanAttempts: 3, ScanRetryDelay: 30 * time.Second,
 		info: runner.Info,
 	}
-	if radarr != nil {
-		s.HasMovie = radarr.HasFile
-	}
+	s.HasMovie = s.hasMovie
 	s.FreeSpace = freeSpace
 	return s
 }
@@ -254,8 +266,30 @@ func (s *Steps) trayGeneration(drive string) (uint64, bool) {
 	return s.Tray.Generation(drive)
 }
 
+// Identify finds the movie from the disc's names with the movie search
+// (identify.FromDisc). Without one it finds none: TheDiscDB names a disc it
+// knows at the select step, and the user picks the movie for any other
+// (decision D98).
 func (s *Steps) Identify(ctx context.Context, j *jobs.Job) (*jobs.Movie, error) {
-	return s.radarr.Identify(ctx, j)
+	if s.Search == nil {
+		return nil, nil
+	}
+	if j.Disc == nil {
+		return nil, errors.New("no scan to identify the disc from")
+	}
+	f, err := identify.FromDisc(ctx, s.Search, j.Disc.Name, j.Disc.Volume)
+	if f == nil {
+		return nil, err
+	}
+	if f.Runtime == 0 {
+		// TMDb's search has no runtimes; its details do. The runtime is only
+		// a clue for a movie split across discs (decision D75), so a failed
+		// lookup leaves it unknown rather than failing the step.
+		if d, err := s.Search.ByTMDb(ctx, f.TMDbID); err == nil && d.TMDbID == f.TMDbID {
+			f.Runtime = d.Runtime
+		}
+	}
+	return &jobs.Movie{TMDbID: f.TMDbID, Title: f.Title, Year: f.Year, Runtime: f.Runtime}, nil
 }
 
 // Rip saves each chosen title. makemkvcon needs an empty folder per rip (the
@@ -303,8 +337,23 @@ func (s *Steps) Rip(ctx context.Context, j *jobs.Job, dir string, progress func(
 	return nil
 }
 
+// Import hands the rip to the job's own target (decision D104), whatever
+// the Settings page says now. A job with no target, or one whose target
+// isn't set up any more, fails closed.
 func (s *Steps) Import(ctx context.Context, j *jobs.Job, dir string) error {
-	return s.radarr.Import(ctx, j, dir)
+	switch j.Target {
+	case jobs.TargetRadarr:
+		if s.radarr == nil {
+			return errors.New("this job imports into Radarr, which isn't set up any more (DISCERN_RADARR_*)")
+		}
+		return s.radarr.Import(ctx, j, dir)
+	case jobs.TargetLibrary:
+		if s.library == nil {
+			return errors.New("this job imports into the library, whose folder isn't set up any more (DISCERN_LIBRARY_DIR)")
+		}
+		return s.library.Import(ctx, j, dir)
+	}
+	return fmt.Errorf("job %d has no import target: %w", j.ID, j.Target.Validate())
 }
 
 func titleSizes(j *jobs.Job) map[int]int64 {

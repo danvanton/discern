@@ -134,6 +134,22 @@ func TestMoveSavesTheDiscsLanguages(t *testing.T) {
 	}
 }
 
+// A job's import target is saved with it (decision D104); a new job has none.
+func TestMoveSavesTheTarget(t *testing.T) {
+	s, _ := openTest(t)
+	j, _ := s.CreateJob(ctx, "/dev/sr0")
+	if got, _ := s.Job(ctx, j.ID); got.Target != "" {
+		t.Errorf("a new job has target %q", got.Target)
+	}
+	j.Target = jobs.TargetLibrary
+	if err := s.Move(ctx, j, jobs.Scanning, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Job(ctx, j.ID); got.Target != jobs.TargetLibrary {
+		t.Errorf("target = %q", got.Target)
+	}
+}
+
 // A failed job's description (decisions D35-D37) is saved with it.
 func TestMoveSavesTheFailure(t *testing.T) {
 	s, _ := openTest(t)

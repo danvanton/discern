@@ -30,6 +30,7 @@ import (
 	"github.com/danvanton/discern/internal/makemkv/fake"
 	"github.com/danvanton/discern/internal/radarr"
 	"github.com/danvanton/discern/internal/radarr/radarrtest"
+	"github.com/danvanton/discern/internal/samefs"
 	"github.com/danvanton/discern/internal/settings"
 	"github.com/danvanton/discern/internal/steps"
 	"github.com/danvanton/discern/internal/store"
@@ -77,6 +78,7 @@ type world struct {
 	store   *store.Store
 	radarr  *radarrtest.Server
 	staging string
+	library string
 	db      string
 	cancel  context.CancelFunc
 }
@@ -120,15 +122,25 @@ func newWorld(t *testing.T, ripDelay int, db string) *world {
 	runner.Env = []string{fake.EnvVar + "=" + string(sc)}
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	jobSteps := steps.New(runner, imp)
+	library := filepath.Join(dir, "Movies")
+	os.MkdirAll(library, 0o755)
+	lib := &importer.Library{Dir: library}
+	jobSteps := steps.New(runner, imp, lib)
 	engine := jobs.NewEngine(st, jobSteps, staging, log)
 	a := New(ctx, st, engine, rc, log)
 	a.Drives, a.MakeMKVCon = []string{"/dev/sr0"}, exe
+	os.MkdirAll(staging, 0o755)
+	a.LibraryDir, a.StagingDir, a.SameFilesystem = library, staging, samefs.Check
+	engine.Target, engine.Has = a.Target, jobSteps.Has
+	lib.Naming = a.Naming
+	search := importer.RadarrSearch{Client: rc}
+	a.UseSearch(search, SearchRadarr)
+	jobSteps.Search = search
 	a.MakeMKVSettings = filepath.Join(dir, "settings.conf")
 	jobSteps.BeforeRip = a.ApplyLanguages
 	a.ConnectSelect(jobSteps)
 	jobSteps.DiscRead = a.DiscRead
-	return &world{app: a, runner: runner, steps: jobSteps, store: st, radarr: fr, staging: staging, db: db, cancel: cancel}
+	return &world{app: a, runner: runner, steps: jobSteps, store: st, radarr: fr, staging: staging, library: library, db: db, cancel: cancel}
 }
 
 // waitFor polls the job until it reaches state, or fails the test.

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/danvanton/discern/internal/settings"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -17,9 +16,12 @@ import (
 
 	"github.com/danvanton/discern/internal/discdb"
 	"github.com/danvanton/discern/internal/drive"
+	"github.com/danvanton/discern/internal/identify"
+	"github.com/danvanton/discern/internal/importer"
 	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/makemkv"
 	"github.com/danvanton/discern/internal/makemkv/fake"
+	"github.com/danvanton/discern/internal/settings"
 )
 
 // TestMain lets the test binary play makemkvcon (see internal/makemkv).
@@ -87,13 +89,15 @@ func TestSelectAppliesAutoImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	spock := &jobs.Movie{TMDbID: 157, Title: "Star Trek III: The Search for Spock", Year: 1984}
-	notHad := func(context.Context, int) (bool, error) { return false, nil }
+	notHad := func(context.Context, jobs.Target, jobs.Movie) (bool, error) { return false, nil }
 	for _, c := range []struct {
 		name        string
 		mode        settings.AutoImport
 		modeErr     error
 		movie       *jobs.Movie
-		has         func(context.Context, int) (bool, error)
+		has         func(context.Context, jobs.Target, jobs.Movie) (bool, error)
+		target      jobs.Target
+		targetErr   error
 		auto, trial bool
 		wait        string
 	}{
@@ -101,9 +105,20 @@ func TestSelectAppliesAutoImport(t *testing.T) {
 		{name: "on", mode: settings.AutoOn, movie: spock, has: notHad, auto: true},
 		{name: "trial", mode: settings.AutoTrial, movie: spock, has: notHad, trial: true},
 		{name: "in Radarr", mode: settings.AutoOn, movie: spock, wait: "Radarr already has Star Trek III: The Search for Spock (1984)",
-			has: func(context.Context, int) (bool, error) { return true, nil }},
+			has: func(_ context.Context, t jobs.Target, m jobs.Movie) (bool, error) {
+				return t == jobs.TargetRadarr && m.TMDbID == 157, nil
+			}},
+		{name: "in the library", mode: settings.AutoOn, movie: spock, target: jobs.TargetLibrary,
+			wait: "the library already has Star Trek III: The Search for Spock (1984)",
+			has: func(_ context.Context, t jobs.Target, _ jobs.Movie) (bool, error) {
+				return t == jobs.TargetLibrary, nil
+			}},
+		{name: "target not ready", mode: settings.AutoOn, movie: spock, has: notHad, targetErr: errors.New("different filesystems"),
+			wait: "the import target isn't ready (different filesystems)"},
 		{name: "Radarr down", mode: settings.AutoOn, movie: spock, wait: "Radarr couldn't be asked",
-			has: func(context.Context, int) (bool, error) { return false, errors.New("connection refused") }},
+			has: func(context.Context, jobs.Target, jobs.Movie) (bool, error) {
+				return false, errors.New("connection refused")
+			}},
 		{name: "no Radarr", mode: settings.AutoOn, movie: spock, wait: "Radarr can't be asked"},
 		{name: "no movie from the name", mode: settings.AutoOn, has: notHad, wait: "found no movie"},
 		{name: "settings unreadable", modeErr: errors.New("bad row"), movie: spock, has: notHad, wait: "can't be read (bad row)"},
@@ -113,6 +128,12 @@ func TestSelectAppliesAutoImport(t *testing.T) {
 			Index:      func() *discdb.Index { return ix },
 			AutoImport: func(context.Context) (settings.AutoImport, error) { return c.mode, c.modeErr },
 			HasMovie:   c.has,
+			Target: func(context.Context) (jobs.Target, error) {
+				if c.target == "" {
+					return jobs.TargetRadarr, c.targetErr
+				}
+				return c.target, c.targetErr
+			},
 		}
 		sel, err := s.Select(ctx, &jobs.Job{Disc: &d, Movie: c.movie})
 		if err != nil {
@@ -121,6 +142,52 @@ func TestSelectAppliesAutoImport(t *testing.T) {
 		if sel.Auto != c.auto || sel.Trial != c.trial || !strings.Contains(sel.Wait, c.wait) || (c.wait == "") != (sel.Wait == "") {
 			t.Errorf("%s: auto %v, trial %v, wait %q", c.name, sel.Auto, sel.Trial, sel.Wait)
 		}
+		if wantHas := strings.Contains(c.wait, "already has"); (sel.Has != "") != wantHas || (wantHas && sel.Has != sel.Wait) {
+			t.Errorf("%s: has %q", c.name, sel.Has)
+		}
+	}
+}
+
+// The target having the film is checked whatever the auto-import mode, so
+// the review page can say so (decision D105).
+func TestSelectChecksTheTargetWithAutoImportOff(t *testing.T) {
+	s := &Steps{
+		Target:   func(context.Context) (jobs.Target, error) { return jobs.TargetLibrary, nil },
+		HasMovie: func(context.Context, jobs.Target, jobs.Movie) (bool, error) { return true, nil },
+	}
+	j := &jobs.Job{Disc: titles(makemkv.Title{Index: 0, Duration: 2 * time.Hour, SizeBytes: 30 << 30}),
+		Movie: &jobs.Movie{TMDbID: 348, Title: "Alien", Year: 1979}}
+	sel, err := s.Select(context.Background(), j)
+	if err != nil || sel.Has != "the library already has Alien (1979)" || sel.Wait != "" || sel.Auto {
+		t.Errorf("sel = %+v, %v", sel, err)
+	}
+}
+
+// Import goes to the job's own target, and fails closed without one.
+func TestImportUsesTheJobsTarget(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	lib, staging := filepath.Join(root, "lib"), filepath.Join(root, "staging")
+	os.MkdirAll(lib, 0o755)
+	os.MkdirAll(staging, 0o755)
+	writeFile(t, filepath.Join(staging, "a_t00.mkv"), 10)
+	s := New(nil, nil, &importer.Library{Dir: lib})
+	j := &jobs.Job{ID: 1, Movie: &jobs.Movie{TMDbID: 348, Title: "Alien", Year: 1979}}
+	for _, c := range []struct {
+		target jobs.Target
+		want   string
+	}{{"", "no import target"}, {jobs.TargetRadarr, "Radarr, which isn't set up"}} {
+		j.Target = c.target
+		if err := s.Import(ctx, j, staging); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("target %q: %v", c.target, err)
+		}
+	}
+	j.Target = jobs.TargetLibrary
+	if err := s.Import(ctx, j, staging); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(lib, "Alien (1979) {tmdb-348}", "Alien (1979) {tmdb-348}.mkv")); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -207,7 +274,7 @@ func fakeRunner(t *testing.T, sc fake.Scenario) *makemkv.Runner {
 
 func TestRipMovesEachTitleIntoTheFolderAndReportsProgress(t *testing.T) {
 	r := fakeRunner(t, fake.Scenario{Mkv: fake.Mkv{TitleName: "Movie", TotalBytes: 256 << 10, ChunkBytes: 16 << 10}})
-	s := New(r, nil)
+	s := New(r, nil, nil)
 	j := &jobs.Job{Drive: "/dev/sr0", Titles: []int{0, 3}, Disc: titles(
 		makemkv.Title{Index: 0, SizeBytes: 256 << 10, OutputFile: "Movie_t00.mkv"},
 		makemkv.Title{Index: 3, SizeBytes: 256 << 10, OutputFile: "Movie_t03.mkv"},
@@ -243,7 +310,7 @@ func TestRipMovesEachTitleIntoTheFolderAndReportsProgress(t *testing.T) {
 func TestRipNamesTheTitleThatFailed(t *testing.T) {
 	r := fakeRunner(t, fake.Scenario{Mkv: fake.Mkv{TotalBytes: 1 << 10, ExitCode: 3}})
 	j := &jobs.Job{Drive: "/dev/sr0", Titles: []int{4}, Disc: titles(makemkv.Title{Index: 4})}
-	err := New(r, nil).Rip(ctx, j, t.TempDir(), nil)
+	err := New(r, nil, nil).Rip(ctx, j, t.TempDir(), nil)
 	var ee *makemkv.ExitError
 	if !errors.As(err, &ee) || !strings.Contains(err.Error(), "title 4") {
 		t.Fatalf("err = %v, want an ExitError naming title 4", err)
@@ -253,7 +320,7 @@ func TestRipNamesTheTitleThatFailed(t *testing.T) {
 func TestCheckDiscComparesAFreshScan(t *testing.T) {
 	scan := "../../testdata/makemkv/info-sample-movie.txt"
 	r := fakeRunner(t, fake.Scenario{Info: fake.Info{File: abs(t, scan)}})
-	s := New(r, nil)
+	s := New(r, nil, nil)
 	disc, err := s.Scan(ctx, &jobs.Job{Drive: "/dev/sr0"})
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +349,7 @@ func TestCheckDiscComparesAFreshScan(t *testing.T) {
 
 // Without a drive list, a backup fails closed before makemkvcon starts.
 func TestBackupNeedsTheScansDriveList(t *testing.T) {
-	s := New(fakeRunner(t, fake.Scenario{}), nil)
+	s := New(fakeRunner(t, fake.Scenario{}), nil, nil)
 	err := s.Backup(ctx, &jobs.Job{Drive: "/dev/sr0", Disc: &makemkv.Disc{}}, t.TempDir(), nil)
 	if err == nil || !strings.Contains(err.Error(), "no drive list") {
 		t.Errorf("err = %v", err)
@@ -325,7 +392,7 @@ func TestCheckDiscSkipsTheRescanWhenTheTrayHasNotChanged(t *testing.T) {
 	data, _ := os.ReadFile("../../testdata/makemkv/info-sample-movie.txt")
 	os.WriteFile(scanFile, data, 0o644)
 	r := fakeRunner(t, fake.Scenario{Info: fake.Info{File: scanFile}})
-	s := New(r, nil)
+	s := New(r, nil, nil)
 	tray := &fakeTray{gen: 7}
 	s.Tray = tray
 
@@ -363,7 +430,7 @@ func scans(results ...error) (func(context.Context, string) (*makemkv.Disc, erro
 var notReady = &makemkv.IncompleteScanError{ReadErrors: 1204, Skipped: 35, First: "Error 'Scsi error - NOT READY'"}
 
 func TestScanRetriesAnIncompleteScan(t *testing.T) {
-	s := New(nil, nil)
+	s := New(nil, nil, nil)
 	s.ScanRetryDelay = time.Millisecond
 	var calls *int
 	s.info, calls = scans(notReady, notReady, nil)
@@ -374,7 +441,7 @@ func TestScanRetriesAnIncompleteScan(t *testing.T) {
 }
 
 func TestScanGivesUpAfterTheLastAttempt(t *testing.T) {
-	s := New(nil, nil)
+	s := New(nil, nil, nil)
 	s.ScanRetryDelay = time.Millisecond
 	var calls *int
 	s.info, calls = scans(notReady)
@@ -386,7 +453,7 @@ func TestScanGivesUpAfterTheLastAttempt(t *testing.T) {
 }
 
 func TestScanDoesNotRetryOtherErrors(t *testing.T) {
-	s := New(nil, nil)
+	s := New(nil, nil, nil)
 	s.ScanRetryDelay = time.Millisecond
 	var calls *int
 	s.info, calls = scans(errors.New("makemkvcon exited with status 1"))
@@ -402,7 +469,7 @@ func TestScanRunsAgainOnceWhenMakeMKVRemovedItsKey(t *testing.T) {
 		{Code: makemkv.MsgKeyRemoved, Text: "Your temporary key has expired and was removed. Please restart the application."},
 		{Code: makemkv.MsgTooOld, Text: "This application version is too old."},
 	}}
-	s := New(nil, nil)
+	s := New(nil, nil, nil)
 	s.ScanRetryDelay = time.Hour // the restart doesn't wait
 	s.ScanAttempts = 1
 	var logged strings.Builder
@@ -434,7 +501,7 @@ func TestScanRunsAgainOnceWhenMakeMKVRemovedItsKey(t *testing.T) {
 }
 
 func TestScanStopsWaitingOnShutdown(t *testing.T) {
-	s := New(nil, nil)
+	s := New(nil, nil, nil)
 	s.ScanRetryDelay = time.Hour
 	s.info, _ = scans(notReady)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -445,7 +512,7 @@ func TestScanStopsWaitingOnShutdown(t *testing.T) {
 }
 
 func TestCheckDiscRetriesAnIncompleteRescan(t *testing.T) {
-	s := New(nil, nil)
+	s := New(nil, nil, nil)
 	s.ScanRetryDelay = time.Millisecond
 	var calls *int
 	s.info, calls = scans(notReady, nil)
@@ -456,7 +523,7 @@ func TestCheckDiscRetriesAnIncompleteRescan(t *testing.T) {
 }
 
 func TestScanWaitsForTheDriveBeforeEveryAttempt(t *testing.T) {
-	s := New(nil, nil)
+	s := New(nil, nil, nil)
 	s.ScanRetryDelay = time.Millisecond
 	waits := 0
 	s.WaitReady = func(context.Context, string) error { waits++; return nil }
@@ -478,7 +545,7 @@ func TestScanWaitsForTheDriveBeforeEveryAttempt(t *testing.T) {
 // the disc read from one that went in later (decision D82). A failed scan
 // or a rescan that finds another disc reports nothing.
 func TestAReadReportsItsTrayGeneration(t *testing.T) {
-	s := New(nil, nil)
+	s := New(nil, nil, nil)
 	s.ScanRetryDelay = time.Millisecond
 	tray := &fakeTray{gen: 3}
 	s.Tray = tray
@@ -521,7 +588,7 @@ func TestAReadReportsItsTrayGeneration(t *testing.T) {
 func TestAReadWaitsForTheWatcher(t *testing.T) {
 	defer func(d time.Duration) { trayCatchUp = d }(trayCatchUp)
 	trayCatchUp = 300 * time.Millisecond
-	s := New(nil, nil)
+	s := New(nil, nil, nil)
 	tray := &fakeTray{gen: 1, notReady: 2}
 	s.Tray = tray
 	var reads []uint64
@@ -589,7 +656,7 @@ func TestVerifyAllowsSmallerFilesWhenLanguagesTrimThem(t *testing.T) {
 	} {
 		dir := t.TempDir()
 		writeFile(t, filepath.Join(dir, "Movie_t00.mkv"), size)
-		s := New(nil, nil)
+		s := New(nil, nil, nil)
 		s.Trimmed = func(context.Context, *jobs.Job) (bool, error) { return c.trimmed, nil }
 		err := s.Verify(context.Background(), j, dir)
 		if c.wantErr == "" && err != nil || c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)) {
@@ -598,7 +665,7 @@ func TestVerifyAllowsSmallerFilesWhenLanguagesTrimThem(t *testing.T) {
 	}
 
 	// A settings read that fails is an error, not the default floor.
-	s := New(nil, nil)
+	s := New(nil, nil, nil)
 	s.Trimmed = func(context.Context, *jobs.Job) (bool, error) { return false, errors.New("database is closed") }
 	if err := s.Verify(context.Background(), j, t.TempDir()); err == nil {
 		t.Error("Verify ignored a failed settings read")
@@ -638,7 +705,7 @@ func TestVerifyChecksTheFilesTracks(t *testing.T) {
 		dir := t.TempDir()
 		writeFile(t, filepath.Join(dir, "Movie_t00.mkv"), 950)
 		j := &jobs.Job{Titles: []int{0}, Disc: titles(makemkv.Title{Index: 0, SizeBytes: 1000, OutputFile: "Movie_t00.mkv", Streams: c.streams})}
-		s := New(nil, nil)
+		s := New(nil, nil, nil)
 		s.Tracks = func(context.Context, string) (FileTracks, error) { return c.got, c.readErr }
 		err := s.Verify(context.Background(), j, dir)
 		if c.wantErr == "" && err != nil || c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)) {
@@ -789,5 +856,50 @@ func TestLossless(t *testing.T) {
 		if lossless(codec) != want {
 			t.Errorf("lossless(%q) = %v; want %v", codec, !want, want)
 		}
+	}
+}
+
+// fakeSearch is a movie search like TMDb's: results without runtimes, which
+// its details have.
+type fakeSearch struct {
+	found      []identify.Found
+	details    map[int]identify.Found
+	detailsErr error
+}
+
+func (f fakeSearch) Search(context.Context, string) ([]identify.Found, error) { return f.found, nil }
+func (f fakeSearch) ByTMDb(_ context.Context, id int) (*identify.Found, error) {
+	if f.detailsErr != nil {
+		return nil, f.detailsErr
+	}
+	d, ok := f.details[id]
+	if !ok {
+		return nil, fmt.Errorf("no movie %d", id)
+	}
+	return &d, nil
+}
+
+// Identify uses the movie search it is given, takes the runtime from the
+// details when the search has none, and finds nothing without a search.
+func TestIdentifyUsesTheSearch(t *testing.T) {
+	j := &jobs.Job{Disc: &makemkv.Disc{Name: "Star Trek III: The Search for Spock", Volume: "STAR_TREK_III_TSFS_UHD"}}
+	s := New(nil, nil, nil)
+	if m, err := s.Identify(ctx, j); m != nil || err != nil {
+		t.Errorf("without a search: %+v, %v", m, err)
+	}
+	spock := identify.Found{TMDbID: 157, Title: "Star Trek III: The Search for Spock", Year: 1984}
+	withRuntime := spock
+	withRuntime.Runtime = 105
+	s.Search = fakeSearch{found: []identify.Found{spock}, details: map[int]identify.Found{157: withRuntime}}
+	m, err := s.Identify(ctx, j)
+	if err != nil || m == nil || *m != (jobs.Movie{TMDbID: 157, Title: spock.Title, Year: 1984, Runtime: 105}) {
+		t.Errorf("with a search: %+v, %v", m, err)
+	}
+	s.Search = fakeSearch{found: []identify.Found{spock}, detailsErr: errors.New("TMDb answered 500")}
+	if m, err := s.Identify(ctx, j); err != nil || m == nil || m.TMDbID != 157 || m.Runtime != 0 {
+		t.Errorf("details failing: %+v, %v", m, err)
+	}
+	if _, err := s.Identify(ctx, &jobs.Job{}); err == nil {
+		t.Error("identified a job without a scan")
 	}
 }
