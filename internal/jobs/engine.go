@@ -37,7 +37,7 @@ type Steps interface {
 	// Rip saves j.Titles into dir, which the engine has just emptied.
 	Rip(ctx context.Context, j *Job, dir string, progress func(float64)) error
 	Verify(ctx context.Context, j *Job, dir string) error
-	Import(ctx context.Context, j *Job, dir string) error
+	Import(ctx context.Context, j *Job, dir string) (note string, err error)
 
 	// The Backup + remux strategy (DESIGN section 9.3).
 	//
@@ -382,6 +382,13 @@ func (e *Engine) step(ctx context.Context, j *Job) error {
 		if err := e.store.SetProgress(ctx, j.ID, 1); err != nil {
 			return err
 		}
+		// The parts are one film: any part's edition is the film's, when this
+		// one has none.
+		for _, p := range parts {
+			if j.Edition == "" {
+				j.Edition = p.Edition
+			}
+		}
 		j.Note = fmt.Sprintf("joined %d discs into one file", len(parts))
 		return e.move(ctx, j, Importing, j.Note)
 
@@ -395,10 +402,16 @@ func (e *Engine) step(ctx context.Context, j *Job) error {
 		if j.Part != nil {
 			dir = filepath.Join(dir, joinedFolder)
 		}
-		if err := e.steps.Import(ictx, j, dir); err != nil {
+		note, err := e.steps.Import(ictx, j, dir)
+		if err != nil {
 			return e.fail(ictx, j, "import", err)
 		}
-		if err := e.move(ictx, j, Done, ""); err != nil {
+		if note != "" && j.Note != "" {
+			j.Note += ". " + note // beside "joined 2 discs into one file", say
+		} else if note != "" {
+			j.Note = note
+		}
+		if err := e.move(ictx, j, Done, note); err != nil {
 			return err
 		}
 		e.removeStaging(j.ID)
@@ -540,6 +553,7 @@ func (e *Engine) Approve(ctx context.Context, id int64, a Approval) error {
 		}
 		j.Part = &Part{Set: set, Number: part.Number, Of: part.Of}
 	}
+	j.Edition = edition
 	if j.Part != nil {
 		if err := e.takePart(ctx, j); err != nil {
 			return e.dropSet(ctx, opened, err)
@@ -549,7 +563,7 @@ func (e *Engine) Approve(ctx context.Context, id int64, a Approval) error {
 		agreed := sel.Movie != nil && sel.Movie.TMDbID == j.Movie.TMDbID && sameTitles(sel.Titles, titles)
 		sel.Agreed = &agreed
 	}
-	j.Titles, j.Note, j.Languages, j.Strategy, j.Edition = slices.Clone(titles), "", a.Languages, a.Strategy, edition
+	j.Titles, j.Note, j.Languages, j.Strategy = slices.Clone(titles), "", a.Languages, a.Strategy
 	into := "Radarr"
 	if j.Target == TargetLibrary {
 		into = "the library"
@@ -591,11 +605,19 @@ func (e *Engine) target(ctx context.Context) (Target, error) {
 }
 
 // takePart checks that j's part number is free in its set: held by no other
-// disc, or by one that failed, which j replaces (decision D77).
+// disc, or by one that failed, which j replaces (decision D77). The parts
+// are one film, so it refuses one that names another edition than the rest
+// (decision D114): the halves may be from different cuts.
 func (e *Engine) takePart(ctx context.Context, j *Job) error {
 	parts, err := e.store.SetJobs(ctx, j.Part.Set)
 	if err != nil {
 		return err
+	}
+	for _, p := range parts {
+		if p.ID != j.ID && p.Part.Number != j.Part.Number && j.Edition != "" && p.Edition != "" && !strings.EqualFold(p.Edition, j.Edition) {
+			return fmt.Errorf("part %d (job %d) is the %q edition and this disc is %q: give both the same name, or cancel the set if they are different cuts",
+				p.Part.Number, p.ID, p.Edition, j.Edition)
+		}
 	}
 	for _, p := range parts {
 		if p.ID == j.ID || p.Part.Number != j.Part.Number {

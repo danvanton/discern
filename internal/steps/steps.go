@@ -339,21 +339,22 @@ func (s *Steps) Rip(ctx context.Context, j *jobs.Job, dir string, progress func(
 
 // Import hands the rip to the job's own target (decision D104), whatever
 // the Settings page says now. A job with no target, or one whose target
-// isn't set up any more, fails closed.
-func (s *Steps) Import(ctx context.Context, j *jobs.Job, dir string) error {
+// isn't set up any more, fails closed. The note is the target's word to the
+// user about an import that is done.
+func (s *Steps) Import(ctx context.Context, j *jobs.Job, dir string) (note string, err error) {
 	switch j.Target {
 	case jobs.TargetRadarr:
 		if s.radarr == nil {
-			return errors.New("this job imports into Radarr, which isn't set up any more (DISCERN_RADARR_*)")
+			return "", errors.New("this job imports into Radarr, which isn't set up any more (DISCERN_RADARR_*)")
 		}
 		return s.radarr.Import(ctx, j, dir)
 	case jobs.TargetLibrary:
 		if s.library == nil {
-			return errors.New("this job imports into the library, whose folder isn't set up any more (DISCERN_LIBRARY_DIR)")
+			return "", errors.New("this job imports into the library, whose folder isn't set up any more (DISCERN_LIBRARY_DIR)")
 		}
-		return s.library.Import(ctx, j, dir)
+		return "", s.library.Import(ctx, j, dir)
 	}
-	return fmt.Errorf("job %d has no import target: %w", j.ID, j.Target.Validate())
+	return "", fmt.Errorf("job %d has no import target: %w", j.ID, j.Target.Validate())
 }
 
 func titleSizes(j *jobs.Job) map[int]int64 {

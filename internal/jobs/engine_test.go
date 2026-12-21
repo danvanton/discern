@@ -34,6 +34,7 @@ type fakeSteps struct {
 	noMovie     bool                // Identify finds no movie
 	selMovie    *jobs.Movie         // the movie Select's TheDiscDB match names
 	editions    map[int]string      // the cuts Select names
+	importNote  string              // what Import tells the user
 	discChanged bool                // CheckDisc reports a different disc
 	checks      int                 // how often CheckDisc ran
 	failIn      string              // the step that returns an error
@@ -146,11 +147,11 @@ func (f *fakeSteps) Remux(_ context.Context, _ *jobs.Job, backupDir, dir string,
 	return f.remuxNote, f.record("remux")
 }
 func (f *fakeSteps) Verify(context.Context, *jobs.Job, string) error { return f.record("verify") }
-func (f *fakeSteps) Import(_ context.Context, _ *jobs.Job, dir string) error {
+func (f *fakeSteps) Import(_ context.Context, _ *jobs.Job, dir string) (string, error) {
 	if f.importDone != nil {
 		f.importDone(dir)
 	}
-	return f.record("import")
+	return f.importNote, f.record("import")
 }
 
 type env struct {
@@ -1118,6 +1119,29 @@ func TestRetryForgetsTheEditionWithTheScan(t *testing.T) {
 		got, _ := e.store.Job(ctx, j.ID)
 		if (got.Edition == "Final Cut") != kept || (got.Target != "") != kept {
 			t.Errorf("retried from %s: edition %q, target %q", in, got.Edition, got.Target)
+		}
+	}
+}
+
+// What the import has to say stays on the finished job, beside what an
+// earlier step said, and is in the history.
+func TestTheImportsNoteIsKept(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		e := newEnv(t, &fakeSteps{auto: auto, importNote: "the name lacks the edition"})
+		j, _ := e.store.CreateJob(ctx, "/dev/sr0")
+		e.engine.Run(ctx, j.ID)
+		want := "ripped without asking (auto-import): longest title. the name lacks the edition"
+		if !auto {
+			want = "the name lacks the edition"
+			if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}}); err != nil {
+				t.Fatal(err)
+			}
+			e.engine.Run(ctx, j.ID)
+		}
+		got, _ := e.store.Job(ctx, j.ID)
+		events, _ := e.store.Events(ctx, j.ID)
+		if got.State != jobs.Done || got.Note != want || events[len(events)-1].Note != "the name lacks the edition" {
+			t.Errorf("auto %v: %s, note %q", auto, got.State, got.Note)
 		}
 	}
 }

@@ -8,9 +8,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/lang"
@@ -95,19 +97,22 @@ func (r *Radarr) HasFile(ctx context.Context, tmdbID int) (bool, error) {
 // file (v0.1 imports one title per movie), a movie Radarr already has a file
 // for (no silent replacement), a resolution it can't name a quality for, and
 // a folder outside the staging mapping.
-func (r *Radarr) Import(ctx context.Context, j *jobs.Job, dir string) error {
+//
+// Last, it gives the filed movie the job's edition (setEdition). The note, if
+// any, is for the user: the import is done, but something is worth knowing.
+func (r *Radarr) Import(ctx context.Context, j *jobs.Job, dir string) (note string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.CommandTimeout)
 	defer cancel()
 	if j.Movie == nil || j.Movie.TMDbID == 0 {
-		return errors.New("the job has no movie to import as")
+		return "", errors.New("the job has no movie to import as")
 	}
 	files, err := filepath.Glob(filepath.Join(dir, "*.mkv"))
 	if err != nil {
-		return err
+		return "", err
 	}
 	existing, err := r.client.MovieByTMDb(ctx, j.Movie.TMDbID)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	switch {
@@ -118,48 +123,54 @@ func (r *Radarr) Import(ctx context.Context, j *jobs.Job, dir string) error {
 		// one in Radarr on purpose.
 		got, err := fileQuality(existing)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if got == "" || got == "Unknown" {
-			return fmt.Errorf("radarr has %s (%d) with quality Unknown: set the quality under Manage Files in Radarr, then retry",
+			return "", fmt.Errorf("radarr has %s (%d) with quality Unknown: set the quality under Manage Files in Radarr, then retry",
 				existing.Title, existing.Year)
 		}
-		return nil
+		if has := existing.MovieFile.Edition; j.Edition != "" && !strings.Contains(letters(j.Edition), letters(has)) {
+			// Someone chose this one in Radarr since the import, so it stays,
+			// as a changed quality does. Part of the job's own name isn't a
+			// choice: Radarr reads "Extended" from "Extended Edition".
+			return fmt.Sprintf("Radarr has the edition %q for this film, so %q wasn't set", has, j.Edition), nil
+		}
+		return r.setEdition(ctx, existing, j.Edition)
 	case len(files) == 0 && existing != nil && existing.HasFile:
-		return fmt.Errorf("the rip is missing from %s, and Radarr's file for %s (%d) is older than this job, so it isn't this rip; nothing was changed",
+		return "", fmt.Errorf("the rip is missing from %s, and Radarr's file for %s (%d) is older than this job, so it isn't this rip; nothing was changed",
 			dir, existing.Title, existing.Year)
 	case len(files) == 0:
-		return fmt.Errorf("nothing to import: no .mkv in %s", dir)
+		return "", fmt.Errorf("nothing to import: no .mkv in %s", dir)
 	case len(files) > 1:
-		return fmt.Errorf("found %d files to import; this version imports one title per movie", len(files))
+		return "", fmt.Errorf("found %d files to import; this version imports one title per movie", len(files))
 	case existing != nil && existing.HasFile:
-		return fmt.Errorf("radarr already has a file for %s (%d); replacing it isn't supported yet, so nothing was changed",
+		return "", fmt.Errorf("radarr already has a file for %s (%d); replacing it isn't supported yet, so nothing was changed",
 			existing.Title, existing.Year)
 	}
 	file := files[0]
 
 	qualityName, err := QualityName(j)
 	if err != nil {
-		return err
+		return "", err
 	}
 	remoteDir, err := r.cfg.Staging.ToRemote(dir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	quality, err := r.client.QualityNamed(ctx, qualityName)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// Scan before adding the movie: if Radarr can't see the file (a wrong
 	// path mapping, say), nothing has been added to its library.
 	entry, err := r.scanEntry(ctx, remoteDir, filepath.Base(file))
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	cmdID, err := r.runningImport(ctx, entry)
 	if err != nil {
-		return err
+		return "", err
 	}
 	movie := existing
 	if cmdID == 0 {
@@ -168,11 +179,11 @@ func (r *Radarr) Import(ctx context.Context, j *jobs.Job, dir string) error {
 		// import: one that is already running may move the file any moment.
 		langs, err := r.fileLanguages(ctx, file)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if movie == nil {
 			if movie, err = r.addMovie(ctx, j.Movie); err != nil {
-				return err
+				return "", err
 			}
 		}
 		entry["movieId"] = movie.ID
@@ -188,27 +199,31 @@ func (r *Radarr) Import(ctx context.Context, j *jobs.Job, dir string) error {
 		}
 		cmd, err := r.client.StartManualImport(ctx, []map[string]any{entry})
 		if err != nil {
-			return err
+			return "", err
 		}
 		cmdID = cmd.ID
 	} else if movie == nil {
 		// The running import was started by an earlier attempt, which added
 		// the movie; look it up again.
 		if movie, err = r.client.MovieByTMDb(ctx, j.Movie.TMDbID); err != nil {
-			return err
+			return "", err
 		}
 		if movie == nil {
-			return fmt.Errorf("a Radarr import for %s is running, but the movie isn't in Radarr", filepath.Base(file))
+			return "", fmt.Errorf("a Radarr import for %s is running, but the movie isn't in Radarr", filepath.Base(file))
 		}
 	}
 	done, err := r.client.WaitForCommand(ctx, cmdID, r.cfg.PollEvery)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if done.Status != "completed" {
-		return fmt.Errorf("radarr's import ended %s: %s%s", done.Status, done.Message, suffix(done.Exception))
+		return "", fmt.Errorf("radarr's import ended %s: %s%s", done.Status, done.Message, suffix(done.Exception))
 	}
-	return r.verify(ctx, movie.ID, file, qualityName)
+	filed, err := r.verify(ctx, movie.ID, file, qualityName)
+	if err != nil {
+		return "", err
+	}
+	return r.setEdition(ctx, filed, j.Edition)
 }
 
 // importedForJob reports whether the movie's file arrived after the job
@@ -281,23 +296,86 @@ func (r *Radarr) scanEntry(ctx context.Context, remoteDir, name string) (map[str
 
 // verify checks the import really happened: Radarr says the movie has a file
 // of the expected quality, and the file has left the staging folder.
-func (r *Radarr) verify(ctx context.Context, movieID int, staged, qualityName string) error {
+func (r *Radarr) verify(ctx context.Context, movieID int, staged, qualityName string) (*radarr.Movie, error) {
 	m, err := r.client.Movie(ctx, movieID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	got, err := fileQuality(m)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if got != qualityName {
-		return fmt.Errorf("radarr filed %s (%d) as %s, expected %s: set the quality under Manage Files in Radarr, then retry",
+		return nil, fmt.Errorf("radarr filed %s (%d) as %s, expected %s: set the quality under Manage Files in Radarr, then retry",
 			m.Title, m.Year, got, qualityName)
 	}
 	if _, err := os.Stat(staged); err == nil {
-		return fmt.Errorf("radarr reported the import complete, but %s is still in staging", staged)
+		return nil, fmt.Errorf("radarr reported the import complete, but %s is still in staging", staged)
 	}
-	return nil
+	return m, nil
+}
+
+// setEdition records edition on the file Radarr filed for m, then has Radarr
+// rename that file (decision D111): its manual import can't be told an
+// edition. Running it again after a crash or a failure sets the same edition
+// and gives the same name. With no edition nothing is changed, and Radarr
+// keeps whatever it read from the file's name.
+//
+// The note says when the file's name has no edition tag, because Radarr's
+// naming settings leave it out: Radarr knows the edition, but Plex reads it
+// from the tag. The words alone don't count: they can be part of the film's
+// title, or of the disc's name when Radarr doesn't rename files.
+func (r *Radarr) setEdition(ctx context.Context, m *radarr.Movie, edition string) (note string, err error) {
+	if edition == "" {
+		return "", nil
+	}
+	failed := func(err error) (string, error) {
+		return "", fmt.Errorf("%s (%d) is in Radarr, but its edition %q isn't set yet: %w. Retry sets it", m.Title, m.Year, edition, err)
+	}
+	if m.MovieFile.ID == 0 {
+		return failed(errors.New("radarr gave no id for the file"))
+	}
+	if m.MovieFile.Edition != edition {
+		if err := r.client.SetEdition(ctx, m.MovieFile.ID, edition); err != nil {
+			return failed(err)
+		}
+	}
+	cmd, err := r.client.StartRename(ctx, m.ID, m.MovieFile.ID)
+	if err != nil {
+		return failed(err)
+	}
+	if cmd, err = r.client.WaitForCommand(ctx, cmd.ID, r.cfg.PollEvery); err != nil {
+		return failed(err)
+	}
+	if cmd.Status != "completed" {
+		return failed(fmt.Errorf("radarr's rename ended %s: %s%s", cmd.Status, cmd.Message, suffix(cmd.Exception)))
+	}
+	now, err := r.client.Movie(ctx, m.ID)
+	if err != nil {
+		return failed(err)
+	}
+	if now.MovieFile == nil || now.MovieFile.Edition != edition {
+		return failed(errors.New("radarr doesn't show it on the file"))
+	}
+	if tag := editionTag.FindStringSubmatch(now.MovieFile.RelativePath); tag == nil || !strings.Contains(letters(tag[1]), letters(edition)) {
+		return fmt.Sprintf("Radarr has the edition %q, but the file's name has no {edition-...} tag for it, so Plex won't show it. In Radarr's Media Management settings, "+
+			"turn on Rename Movies and add {edition-{Edition Tags}} to the Standard Movie Format, then rename the movie there", edition), nil
+	}
+	return "", nil
+}
+
+// editionTag is Plex's edition tag in a file or folder name.
+var editionTag = regexp.MustCompile(`(?i)\{edition-([^{}]*)\}`)
+
+// letters is s's letters and digits in lower case. Radarr writes an edition
+// in its own capitals, and its naming may change spaces and punctuation.
+func letters(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, s)
 }
 
 // fileLanguages returns the file's audio languages as Radarr's own language

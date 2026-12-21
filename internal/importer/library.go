@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/danvanton/discern/internal/jobs"
@@ -49,7 +51,7 @@ var videoExts = map[string]bool{
 }
 
 // Import moves the job's one MKV from dir into the library, under the name
-// LibraryName gives. Every step is safe to run again:
+// LibraryNames gives. Every step is safe to run again:
 //   - staging empty and the film's file in place, written after the job
 //     started, is an import that already happened (before a crash, say);
 //   - a library that already has the film (Has) refuses, as InLibraryError;
@@ -61,12 +63,16 @@ func (l *Library) Import(ctx context.Context, j *jobs.Job, dir string) error {
 	if j.Movie == nil {
 		return errors.New("the job has no movie to import as")
 	}
-	name, err := l.name(ctx, *j.Movie)
+	n, err := l.naming(ctx)
 	if err != nil {
 		return err
 	}
-	folder := filepath.Join(l.Dir, name)
-	final := filepath.Join(folder, name+".mkv")
+	folderName, fileName, err := LibraryNames(n, *j.Movie, j.Edition)
+	if err != nil {
+		return err
+	}
+	folder := filepath.Join(l.Dir, folderName)
+	final := filepath.Join(folder, fileName+".mkv")
 	if err := inside(l.Dir, final); err != nil {
 		return err
 	}
@@ -146,14 +152,24 @@ func (l *Library) Import(ctx context.Context, j *jobs.Job, dir string) error {
 //   - has the film's id tag in either preset's form,
 //   - is the film's own folder name, or that name without the id tag
 //     ("Alien (1979)", as a film typed in by title and year goes in: D106),
+//     alone or followed by Plex's edition ("Alien (1979) {edition-Final
+//     Cut}"): one cut per film (D113),
 //   - or, for a typed film, which has no id, is that name followed by any
 //     id tag ("Alien (1979) {tmdb-348}"): the same title and year is the
 //     best sign there is, and a wrong guess only refuses, never replaces.
 //
+// A folder with another film's id tag isn't this film, whatever its title
+// and year. A title too long for a file name is matched as LibraryNames cut
+// it for that folder (cutToFit).
+//
 // An empty folder doesn't count, so a folder left by an import that stopped
 // halfway doesn't block the retry.
 func (l *Library) Has(ctx context.Context, m jobs.Movie) (string, error) {
-	name, err := l.name(ctx, m)
+	n, err := l.naming(ctx)
+	if err != nil {
+		return "", err
+	}
+	name, err := LibraryName(n, m)
 	if err != nil {
 		return "", err
 	}
@@ -166,12 +182,11 @@ func (l *Library) Has(ctx context.Context, m jobs.Movie) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("reading the library folder: %w", err)
 	}
-	var tags, starts []string
+	var tags []string
 	if m.TMDbID > 0 {
 		tags = []string{fmt.Sprintf("{tmdb-%d}", m.TMDbID), fmt.Sprintf("[tmdbid-%d]", m.TMDbID)}
-	} else {
-		starts = []string{bare + " {tmdb-", bare + " [tmdbid-"}
 	}
+	starts := []string{bare + " {edition-", bare + " {tmdb-", bare + " [tmdbid-"}
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -180,8 +195,11 @@ func (l *Library) Has(ctx context.Context, m jobs.Movie) (string, error) {
 		for _, tag := range tags {
 			match = match || strings.Contains(e.Name(), tag)
 		}
-		for _, s := range starts {
-			match = match || strings.HasPrefix(e.Name(), s)
+		if m.TMDbID == 0 || !idTag.MatchString(e.Name()) {
+			for _, s := range starts {
+				match = match || strings.HasPrefix(e.Name(), s)
+			}
+			match = match || l.cutToFit(e.Name(), m)
 		}
 		if !match {
 			continue
@@ -197,15 +215,54 @@ func (l *Library) Has(ctx context.Context, m jobs.Movie) (string, error) {
 	return "", nil
 }
 
-func (l *Library) name(ctx context.Context, m jobs.Movie) (string, error) {
-	n := settings.NamingPlex
-	if l.Naming != nil {
-		var err error
-		if n, err = l.Naming(ctx); err != nil {
-			return "", fmt.Errorf("the naming preset can't be read: %w", err)
+// idTag is a film's id in a folder's name, in either preset's form.
+var idTag = regexp.MustCompile(`\{tmdb-(\d+)\}|\[tmdbid-(\d+)\]`)
+
+// cutToFit reports whether folder is the one LibraryNames gives m with the id
+// and the edition folder has. It is for a long title: the longer the tags and
+// the edition, the shorter the title is cut, so the names don't start alike.
+func (l *Library) cutToFit(folder string, m jobs.Movie) bool {
+	title, _, _ := strings.Cut(folder, " {")
+	title, _, _ = strings.Cut(title, " [tmdbid-")
+	title = strings.TrimSuffix(title, fmt.Sprintf(" (%d)", m.Year))
+	if full := CleanTitle(m.Title); title == full || !strings.HasPrefix(full, title) {
+		return false // not cut, or another title: no need to look inside
+	}
+	film := jobs.Movie{Title: m.Title, Year: m.Year}
+	if id := idTag.FindStringSubmatch(folder); id != nil {
+		film.TMDbID, _ = strconv.Atoi(id[1] + id[2])
+	}
+	editions := []string{""}
+	if tag := editionTag.FindStringSubmatch(folder); tag != nil {
+		editions = append(editions, tag[1])
+	}
+	// Jellyfin's edition is only on the file.
+	files, _ := os.ReadDir(filepath.Join(l.Dir, folder)) // holdsVideo reports an error
+	for _, f := range files {
+		if label, ok := strings.CutPrefix(strings.TrimSuffix(f.Name(), ".mkv"), folder+" - "); ok {
+			editions = append(editions, label)
 		}
 	}
-	return LibraryName(n, m)
+	for _, n := range []settings.Naming{settings.NamingPlex, settings.NamingJellyfin} {
+		for _, edition := range editions {
+			if name, _, err := LibraryNames(n, film, edition); err == nil && name == folder {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// naming is the Settings page's preset, Plex's without one.
+func (l *Library) naming(ctx context.Context) (settings.Naming, error) {
+	if l.Naming == nil {
+		return settings.NamingPlex, nil
+	}
+	n, err := l.Naming(ctx)
+	if err != nil {
+		return "", fmt.Errorf("the naming preset can't be read: %w", err)
+	}
+	return n, nil
 }
 
 // holdsVideo reports whether dir has a video file directly in it.
