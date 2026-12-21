@@ -24,6 +24,7 @@ import (
 
 	"github.com/danvanton/discern/internal/discdb"
 	"github.com/danvanton/discern/internal/format"
+	"github.com/danvanton/discern/internal/identify"
 	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/makemkv"
 )
@@ -53,6 +54,11 @@ const (
 	// documentary at two thirds of its bitrate.
 	richerLength = 20 * time.Minute
 	richerShare  = 1.25
+	// A title could be another cut of the film when its length is between
+	// cutShare of the film's and the inverse, and at least cutApart from it
+	// (decision D108). Of 110 pairs of cuts TheDiscDB names, this finds 102.
+	cutShare = 0.75
+	cutApart = time.Minute
 	// At most this many titles are named in one reason, so a disc with 400
 	// decoy playlists still gives a short page.
 	maxNamed = 5
@@ -138,7 +144,38 @@ func (x *decision) done(c jobs.Confidence) jobs.Selection {
 	if x.sel.Titles == nil {
 		x.sel.Titles = []int{}
 	}
+	x.nameEditions()
 	return x.sel
+}
+
+// nameEditions names the cuts the evidence names (decision D109): from
+// TheDiscDB's name for a title, or, when the disc offers no choice of cuts,
+// from the disc's own name or label. A disc's label can't say which of two
+// cuts it means, so it names neither.
+func (x *decision) nameEditions() {
+	name := func(idx int, edition string) {
+		if edition == "" || jobs.CheckEdition(edition) != nil {
+			return
+		}
+		if x.sel.Editions == nil {
+			x.sel.Editions = map[int]string{}
+		}
+		x.sel.Editions[idx] = edition
+	}
+	for idx, l := range x.sel.Labels {
+		if x.sel.Movie != nil && (l.Type == "" || l.Type == discdb.MainMovie) {
+			name(idx, identify.EditionIn(l.Name, x.sel.Movie.Title))
+		}
+	}
+	if len(x.sel.Titles) != 1 || len(x.sel.Choices) > 0 || x.sel.Editions[x.sel.Titles[0]] != "" {
+		return
+	}
+	for _, label := range []string{x.in.Disc.Name, x.in.Disc.Volume} {
+		if e := identify.Parse(label).Edition; e != "" {
+			name(x.sel.Titles[0], e)
+			return
+		}
+	}
 }
 
 // fromDiscDB decides from a TheDiscDB match. It returns false when the
@@ -204,8 +241,43 @@ func (x *decision) fromDiscDB() (jobs.Selection, bool) {
 	if len(unknown) > 0 {
 		x.hold("%s %s feature-length but not in TheDiscDB's record of this disc", x.names(unknown), plural(len(unknown), "is", "are"))
 	}
+	// So could one it lists without saying what it is (decision D108): the
+	// 4K Wrath of Khan's record names the Director's Edition as the movie,
+	// and leaves the theatrical cut unclassified. Either kind is offered
+	// beside the pick when it looks like a cut of it. (A title that isn't
+	// listed has no type here either.)
+	var unlabelled []makemkv.Title
+	for _, t := range x.in.Disc.Titles {
+		if m.Titles[t.Index].Type == "" {
+			unlabelled = append(unlabelled, t)
+		}
+	}
+	if cuts := otherCuts(main, unlabelled); len(cuts) > 0 {
+		x.sel.Choices = append([]int{main.Index}, cuts...)
+		x.hold("%s could be another cut: TheDiscDB doesn't say what %s. Choose the one to keep",
+			x.names(cuts), plural(len(cuts), "it is", "they are"))
+	}
 	x.checkMark(main)
 	return x.done(jobs.High), true
+}
+
+// otherCuts returns the numbers of the titles in ts that could be another
+// cut of the film (decision D108), each video once: feature-length, near
+// film's length but not the same, and not much leaner. A bare clip (.m2ts)
+// isn't one: it is part of a playlist, often the film without its logo.
+func otherCuts(film makemkv.Title, ts []makemkv.Title) []int {
+	var cuts []makemkv.Title
+	for _, t := range ts {
+		share := t.Duration.Seconds() / film.Duration.Seconds()
+		if t.Index == film.Index || t.Duration < FeatureLength || strings.HasSuffix(strings.ToLower(t.SourceFile), ".m2ts") ||
+			share < cutShare || share > 1/cutShare || (t.Duration-film.Duration).Abs() < cutApart || rate(t) < lowRateShare*rate(film) {
+			continue
+		}
+		if !slices.ContainsFunc(cuts, func(c makemkv.Title) bool { return SameVideo(c, t) }) {
+			cuts = append(cuts, t)
+		}
+	}
+	return indexes(cuts)
 }
 
 // doubtful reports whether TheDiscDB's one main title, main (a scan title
@@ -308,6 +380,9 @@ func (x *decision) fromScan() jobs.Selection {
 		x.hold("%d titles are within %d%% of each other's length: a disc with decoy playlists", look, int(lookalikeShare*100))
 	} else {
 		x.hold("%s are %s feature-length: perhaps another cut, or a decoy", x.names(idx), plural(len(idx)-1, "both", "all"))
+		if cuts := otherCuts(guess, feats); len(cuts) > 0 {
+			x.sel.Choices = append([]int{guess.Index}, cuts...)
+		}
 	}
 	if len(marked) == 1 {
 		x.reason("pre-ticked %s: MakeMKV marked it as the main feature", x.name(guess.Index))

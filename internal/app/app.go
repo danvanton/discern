@@ -337,21 +337,20 @@ func (a *App) withdrawWaiting(ctx context.Context, drive, reason string) bool {
 	return withdrawn
 }
 
-// Approve starts the rip of the chosen titles. langs, if not nil, is this
-// disc's own track choice (decision D34), checked like the Settings page's.
-// part, if not nil, makes the disc a part of a multi-disc set (D75-D78).
-func (a *App) Approve(ctx context.Context, id int64, titles []int, movie *jobs.Movie, langs *settings.Languages, s jobs.Strategy, part *jobs.Part) error {
-	if langs != nil {
-		if err := langs.Validate(); err != nil {
+// Approve starts the rip the user approved. The disc's own track choice, if
+// there is one (decision D34), is checked like the Settings page's.
+func (a *App) Approve(ctx context.Context, id int64, ap jobs.Approval) error {
+	if ap.Languages != nil {
+		if err := ap.Languages.Validate(); err != nil {
 			return err
 		}
 	}
-	if err := a.engine.Approve(ctx, id, titles, movie, langs, s, part); err != nil {
+	if err := a.engine.Approve(ctx, id, ap); err != nil {
 		return err
 	}
 	// The user may have chosen a different movie: its poster is wanted now,
 	// not when the rip ends.
-	a.fetchPoster(movie)
+	a.fetchPoster(ap.Movie)
 	a.start(id)
 	return nil
 }

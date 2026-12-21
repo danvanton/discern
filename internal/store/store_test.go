@@ -174,8 +174,8 @@ func TestMoveSavesTheSelection(t *testing.T) {
 	}
 	j.Selection = &jobs.Selection{Titles: []int{}, Choices: []int{3, 7}, Confidence: jobs.Low,
 		Reason: "two cuts", Reasons: []string{"TheDiscDB knows this disc"}, Holds: []string{"two cuts"},
-		Labels: map[int]jobs.TitleLabel{3: {Type: "MainMovie", Name: "Theatrical"}, 7: {Type: "MainMovie", Name: "Director's Cut"}},
-		Movie:  &jobs.Movie{TMDbID: 348, Title: "Alien", Year: 1979}}
+		Labels:   map[int]jobs.TitleLabel{3: {Type: "MainMovie", Name: "Theatrical"}, 7: {Type: "MainMovie", Name: "Director's Cut"}},
+		Editions: map[int]string{7: "Director's Cut"}, Movie: &jobs.Movie{TMDbID: 348, Title: "Alien", Year: 1979}}
 	if err := s.Move(ctx, j, jobs.Scanning, ""); err != nil {
 		t.Fatal(err)
 	}

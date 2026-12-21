@@ -30,7 +30,7 @@ func TestADiscGoesIntoTheLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 	waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
-	if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Direct, nil); err != nil {
+	if err := w.app.Approve(ctx, j.ID, jobs.Approval{Titles: waiting.Titles, Strategy: jobs.Direct}); err != nil {
 		t.Fatal(err)
 	}
 	done := w.waitFor(t, j.ID, jobs.Done)
@@ -54,7 +54,7 @@ func TestADiscGoesIntoTheLibrary(t *testing.T) {
 	if waiting.Selection == nil || !strings.Contains(waiting.Selection.Has, "the library already has The Matrix (1999)") {
 		t.Errorf("selection = %+v", waiting.Selection)
 	}
-	if err := w.app.Approve(ctx, j2.ID, waiting.Titles, nil, nil, jobs.Direct, nil); !errors.Is(err, jobs.ErrTargetHasMovie) {
+	if err := w.app.Approve(ctx, j2.ID, jobs.Approval{Titles: waiting.Titles, Strategy: jobs.Direct}); !errors.Is(err, jobs.ErrTargetHasMovie) {
 		t.Errorf("approved a second copy: %v", err)
 	}
 }

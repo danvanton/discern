@@ -174,15 +174,33 @@ func find(t *testing.T, ix *discdb.Index, tmdb int, format string) *discdb.Disc 
 	return nil
 }
 
-func TestTheOwnersDiscsAreHigh(t *testing.T) {
+// The owner's Star Trek III is High. The Wrath of Khan's record names the
+// Director's Edition and leaves the theatrical cut unclassified: ask, with
+// TheDiscDB's pick ticked (decision D108).
+func TestTheOwnersDiscs(t *testing.T) {
 	ix := sampleIndex(t)
 	for _, c := range []struct {
 		scan       string
 		tmdb, main int
-	}{{"scan-star-trek-ii-uhd.json", 154, 14}, {"scan-star-trek-iii-uhd.json", 157, 29}} {
+		confidence jobs.Confidence
+		choices    []int
+	}{
+		{"scan-star-trek-ii-uhd.json", 154, 14, jobs.Low, []int{14, 30}},
+		{"scan-star-trek-iii-uhd.json", 157, 29, jobs.High, nil},
+	} {
 		d := ownerScan(t, c.scan)
-		s := Decide(Input{Disc: d, Match: ix.Match(d, nil), Indexed: true, Movie: &jobs.Movie{TMDbID: c.tmdb, Title: "Star Trek"}})
-		wantPick(t, s, jobs.High, c.main)
+		in := Input{Disc: d, Match: ix.Match(d, nil), Indexed: true, Movie: &jobs.Movie{TMDbID: c.tmdb, Title: "Star Trek"}}
+		s := Decide(in)
+		wantPick(t, s, c.confidence, c.main)
+		if !slices.Equal(s.Choices, c.choices) {
+			t.Errorf("%s: choices %v, want %v", c.scan, s.Choices, c.choices)
+		}
+		if held := hasText(s.Holds, "title 30 (1:53:03) could be another cut: TheDiscDB doesn't say what it is"); held != (c.choices != nil) {
+			t.Errorf("%s: holds %q", c.scan, s.Holds)
+		}
+		if why := Unsure(in, s); (why != "") != (c.choices != nil) {
+			t.Errorf("%s: auto-import says %q", c.scan, why)
+		}
 		if s.Movie == nil || s.Movie.TMDbID != c.tmdb {
 			t.Errorf("%s: TheDiscDB's movie %+v", c.scan, s.Movie)
 		}
@@ -387,4 +405,137 @@ func TestTheFallbackSkipsWhatTheDiscDBRulesOut(t *testing.T) {
 	d := known.Scan()
 	s := Decide(Input{Disc: d, Match: ix.Match(d, nil), Indexed: true})
 	wantPick(t, s, jobs.Low, 1)
+}
+
+// What counts as a possible other cut (decision D108), at its limits.
+func TestOtherCuts(t *testing.T) {
+	film := title(0, 100, 50)
+	clip := title(1, 110, 50)
+	clip.SourceFile = "00001.M2TS"
+	for _, c := range []struct {
+		name string
+		t    makemkv.Title
+		want bool
+	}{
+		{"longer", title(1, 110, 50), true},
+		{"shorter", title(1, 90, 50), true},
+		{"75%", title(1, 75, 50), true},
+		{"under 75%", title(1, 74.9, 50), false},
+		{"133%", title(1, 133.3, 50), true},
+		{"over 133%", title(1, 133.5, 50), false},
+		{"a minute longer", title(1, 101, 50), true},
+		{"under a minute longer", title(1, 100.9, 50), false},
+		{"half the data", title(1, 110, 25), true},
+		{"less", title(1, 110, 24), false},
+		{"a bare clip", clip, false},
+		{"the film itself", title(0, 110, 50), false},
+	} {
+		if got := otherCuts(film, []makemkv.Title{c.t}); (len(got) == 1) != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+	if got := otherCuts(title(0, 50, 50), []makemkv.Title{title(1, 44, 50)}); len(got) != 0 {
+		t.Errorf("a cut under feature length: %v", got)
+	}
+	if got := otherCuts(film, []makemkv.Title{title(1, 110, 50), title(2, 110, 50), title(3, 120, 50)}); !slices.Equal(got, []int{1, 3}) {
+		t.Errorf("the same video twice: %v, want [1 3]", got)
+	}
+}
+
+// The scan alone offers two near lengths as cuts, but not a film and a
+// much shorter documentary, nor a disc of decoys.
+func TestTheScansCuts(t *testing.T) {
+	for name, c := range map[string]struct {
+		d    *makemkv.Disc
+		want []int
+	}{
+		"two cuts":            {disc(title(0, 113, 60), title(1, 117, 60)), []int{1, 0}},
+		"film and long extra": {disc(title(0, 120, 60), title(1, 60, 60)), nil},
+		"decoys":              {disc(title(0, 100, 60), title(1, 101, 60), title(2, 101.5, 60), title(3, 110, 60), title(4, 100.4, 60), title(5, 109, 60), title(6, 108.5, 60)), nil},
+	} {
+		if s := decide(c.d); !slices.Equal(s.Choices, c.want) || len(s.Titles) != 1 {
+			t.Errorf("%s: choices %v, titles %v; want %v", name, s.Choices, s.Titles, c.want)
+		}
+	}
+}
+
+// Editions come from TheDiscDB's names, or from the disc's label when there
+// is one film on it (decision D109).
+func TestEditions(t *testing.T) {
+	ix := sampleIndex(t)
+	alien := find(t, ix, 348, "")
+	d := alien.Scan()
+	d.Name = "Alien Final Cut" // says nothing about which of the two
+	s := Decide(Input{Disc: d, Match: ix.Match(d, nil), Indexed: true})
+	var got []string
+	for _, idx := range s.Choices {
+		got = append(got, s.Editions[idx])
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"1979 Theatrical Release", "Director's Cut"}) {
+		t.Errorf("Alien's cuts are named %q", got)
+	}
+
+	one := disc(title(4, 120, 60))
+	one.Name, one.Volume = "Watchmen", "WATCHMEN_ULTIMATE_CUT"
+	if s := decide(one); s.Editions[4] != "Ultimate Cut" {
+		t.Errorf("editions from the label: %v", s.Editions)
+	}
+	two := disc(title(0, 113, 60), title(1, 117, 60))
+	two.Name = "Watchmen - Ultimate Cut"
+	if s := decide(two); s.Editions != nil {
+		t.Errorf("a label can't name one of two cuts: %v", s.Editions)
+	}
+}
+
+// A near-length title TheDiscDB calls something else isn't a cut; the same
+// title left unclassified is (decision D108).
+func TestALabelledTitleIsNotACut(t *testing.T) {
+	for typ, want := range map[string][]int{"Extra": nil, "": {0, 1}} {
+		known := discdb.Disc{Movie: discdb.Movie{TMDbID: 7, Title: "Film"}, Release: "r", Titles: []discdb.Title{
+			{Index: 0, File: "00000.mpls", Segments: "1", Seconds: 6000, Size: 40e9, Type: discdb.MainMovie},
+			{Index: 1, File: "00001.mpls", Segments: "2", Seconds: 6300, Size: 40e9, Type: typ},
+			{Index: 2, File: "00002.mpls", Segments: "3", Seconds: 600, Size: 1e9, Type: "Extra"},
+		}}
+		d := known.Scan()
+		m := indexOf(t, known).Match(d, nil)
+		if m == nil {
+			t.Fatal("no match")
+		}
+		if s := Decide(Input{Disc: d, Match: m, Indexed: true}); !slices.Equal(s.Choices, want) || (len(s.Holds) > 0) != (want != nil) {
+			t.Errorf("type %q: choices %v, holds %q", typ, s.Choices, s.Holds)
+		}
+	}
+}
+
+// An unlisted title that looks like a cut is offered beside the pick, and
+// the disc's label then names neither: it could mean either one.
+func TestAnUnlistedCutIsOffered(t *testing.T) {
+	known := discdb.Disc{Movie: discdb.Movie{TMDbID: 7, Title: "Film"}, Release: "r", Titles: []discdb.Title{
+		{Index: 0, File: "00000.mpls", Segments: "0", Seconds: 3000, Size: 15e9, Type: discdb.MainMovie}}}
+	for i := 1; i < 12; i++ {
+		known.Titles = append(known.Titles, discdb.Title{Index: i, File: fmt.Sprintf("%05d.mpls", i), Segments: fmt.Sprint(i), Seconds: 6000 + i, Size: 30e9, Type: "Extra"})
+	}
+	ix := indexOf(t, known)
+	for name, c := range map[string]struct {
+		length  time.Duration
+		want    []int
+		edition string
+	}{
+		"a longer cut": {55 * time.Minute, []int{0, 99}, ""},
+		"far longer":   {70 * time.Minute, nil, "Extended Cut"},
+	} {
+		d := known.Scan()
+		d.Name, d.Volume = "", "FILM_EXTENDED_CUT"
+		d.Titles = append(d.Titles, makemkv.Title{Index: 99, SourceFile: "00099.mpls", SegmentMap: "99", Duration: c.length, SizeBytes: 17e9})
+		m := ix.Match(d, nil)
+		if m == nil {
+			t.Fatal("no match")
+		}
+		s := Decide(Input{Disc: d, Match: m, Indexed: true})
+		wantPick(t, s, jobs.Low, 0)
+		if !slices.Equal(s.Choices, c.want) || s.Editions[0] != c.edition {
+			t.Errorf("%s: choices %v, editions %v", name, s.Choices, s.Editions)
+		}
+	}
 }

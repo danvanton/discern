@@ -23,7 +23,7 @@ func (e *env) part(t *testing.T, drive string, n, of int) *jobs.Job {
 	if err := e.engine.Run(ctx, j.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Direct, &jobs.Part{Number: n, Of: of}); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Strategy: jobs.Direct, Part: &jobs.Part{Number: n, Of: of}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.engine.Run(ctx, j.ID); err != nil {
@@ -118,7 +118,7 @@ func TestApprovingAPartIsChecked(t *testing.T) {
 		{[]int{0}, jobs.Part{Number: 1, Of: 2}, jobs.ErrPartTaken},
 		{[]int{0}, jobs.Part{Number: 2, Of: 3}, jobs.ErrSetUnsure},
 	} {
-		err := e.engine.Approve(ctx, j.ID, c.titles, nil, nil, jobs.Direct, &c.part)
+		err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: c.titles, Strategy: jobs.Direct, Part: &c.part})
 		if err == nil || (c.want != nil && !errors.Is(err, c.want)) {
 			t.Errorf("titles %v, part %+v: err = %v, want %v", c.titles, c.part, err, c.want)
 		}
@@ -158,7 +158,7 @@ func TestCancellingAPartCancelsTheSet(t *testing.T) {
 	one, _ := e.store.CreateJob(ctx, "/dev/sr0")
 	e.engine.Run(ctx, one.ID)
 	e.steps.failIn = ""
-	e.engine.Approve(ctx, one.ID, []int{0}, nil, nil, jobs.Direct, &jobs.Part{Number: 1, Of: 2})
+	e.engine.Approve(ctx, one.ID, jobs.Approval{Titles: []int{0}, Strategy: jobs.Direct, Part: &jobs.Part{Number: 1, Of: 2}})
 	e.engine.Run(ctx, one.ID)
 	e.steps.failIn = "rip"
 	two := e.part(t, "/dev/sr0", 2, 2) // fails ripping
@@ -244,7 +244,7 @@ func TestReapprovingAPartKeepsItsSet(t *testing.T) {
 	e := newEnv(t, &fakeSteps{fallbackErr: fmt.Errorf("%w: need 100 GB", jobs.ErrNoRoom)})
 	j, _ := e.store.CreateJob(ctx, "/dev/sr0")
 	e.engine.Run(ctx, j.ID)
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Backup, &jobs.Part{Number: 1, Of: 2}); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Strategy: jobs.Backup, Part: &jobs.Part{Number: 1, Of: 2}}); err != nil {
 		t.Fatal(err)
 	}
 	e.engine.Run(ctx, j.ID)
@@ -252,7 +252,7 @@ func TestReapprovingAPartKeepsItsSet(t *testing.T) {
 		t.Fatalf("job is %s, want needs_you (no room)", st)
 	}
 	e.steps.fallbackErr = nil
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Unset, nil); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}}); err != nil {
 		t.Fatal(err)
 	}
 	e.engine.Run(ctx, j.ID)
@@ -268,10 +268,10 @@ func TestARefusedApprovalLeavesNoEmptySet(t *testing.T) {
 	e := newEnv(t, &fakeSteps{})
 	j, _ := e.store.CreateJob(ctx, "/dev/sr0")
 	e.engine.Run(ctx, j.ID)
-	if err := e.engine.Approve(ctx, j.ID, []int{0, 1}, nil, nil, jobs.Direct, &jobs.Part{Number: 1, Of: 3}); err == nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0, 1}, Strategy: jobs.Direct, Part: &jobs.Part{Number: 1, Of: 3}}); err == nil {
 		t.Fatal("a part with two titles was approved")
 	}
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Direct, &jobs.Part{Number: 1, Of: 2}); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Strategy: jobs.Direct, Part: &jobs.Part{Number: 1, Of: 2}}); err != nil {
 		t.Errorf("approving as 1 of 2 after a refused 1 of 3: %v", err)
 	}
 }
@@ -290,11 +290,11 @@ func TestANewDiscReplacesAFailedPart(t *testing.T) {
 	e.steps.failIn = ""
 	taken, _ := e.store.CreateJob(ctx, "/dev/sr0")
 	e.engine.Run(ctx, taken.ID)
-	err := e.engine.Approve(ctx, taken.ID, []int{0}, nil, nil, jobs.Direct, &jobs.Part{Number: 1, Of: 2})
+	err := e.engine.Approve(ctx, taken.ID, jobs.Approval{Titles: []int{0}, Strategy: jobs.Direct, Part: &jobs.Part{Number: 1, Of: 2}})
 	if !errors.Is(err, jobs.ErrPartTaken) || !strings.Contains(err.Error(), fmt.Sprintf("job %d", one.ID)) {
 		t.Errorf("part 1 again: err = %v, want ErrPartTaken naming job %d", err, one.ID)
 	}
-	if err := e.engine.Approve(ctx, taken.ID, []int{0}, nil, nil, jobs.Direct, &jobs.Part{Number: 2, Of: 2}); err != nil {
+	if err := e.engine.Approve(ctx, taken.ID, jobs.Approval{Titles: []int{0}, Strategy: jobs.Direct, Part: &jobs.Part{Number: 2, Of: 2}}); err != nil {
 		t.Fatal(err)
 	}
 	e.engine.Run(ctx, taken.ID)

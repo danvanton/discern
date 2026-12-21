@@ -20,15 +20,17 @@ import (
 // funcs are the helpers templates can call. Each one formats; none decides.
 var funcs = template.FuncMap{
 	"clock": format.Clock,
-	"has":   slices.Contains[[]string, string],
-	"bytes": format.Bytes,
-	"pct":   func(p float64) int { return int(p*100 + 0.5) },
-	"arc":   discArc,
-	"ago":   ago,
-	"when":  func(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") },
-	"date":  func(t time.Time) string { return t.Local().Format("2 Jan 2006") },
-	"label": stateLabel,
-	"kind":  stateKind,
+	// The names the edition boxes suggest.
+	"editions": func() []string { return editions },
+	"has":      slices.Contains[[]string, string],
+	"bytes":    format.Bytes,
+	"pct":      func(p float64) int { return int(p*100 + 0.5) },
+	"arc":      discArc,
+	"ago":      ago,
+	"when":     func(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") },
+	"date":     func(t time.Time) string { return t.Local().Format("2 Jan 2006") },
+	"label":    stateLabel,
+	"kind":     stateKind,
 
 	// The selector's reasons, and TheDiscDB's classes (decision D43).
 	"sentence":  sentence,

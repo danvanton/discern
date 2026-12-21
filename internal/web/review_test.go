@@ -34,7 +34,7 @@ func TestGroupTitles(t *testing.T) {
 		{Index: 6, Duration: 30 * time.Second},             // a clip
 		{Index: 7, Duration: min(86)},                      // just under 75%: an extra
 	}}
-	g := groupTitles(&jobs.Job{Disc: disc, Titles: []int{0}})
+	g := groupTitles(&jobs.Job{Disc: disc, Titles: []int{0}}, nil)
 	for name, c := range map[string]struct{ got, want []int }{
 		"main":   {indexes(g.Main), []int{0}},
 		"cuts":   {indexes(g.Cuts), []int{1, 2}},
@@ -51,11 +51,11 @@ func TestGroupTitles(t *testing.T) {
 
 	// Nothing chosen: measured against the longest title, which then counts
 	// as a possible cut like any other.
-	g = groupTitles(&jobs.Job{Disc: disc})
+	g = groupTitles(&jobs.Job{Disc: disc}, nil)
 	if len(g.Main) != 0 || !slices.Equal(indexes(g.Cuts), []int{0, 1, 2}) {
 		t.Errorf("nothing chosen: main %v, cuts %v", indexes(g.Main), indexes(g.Cuts))
 	}
-	if g := groupTitles(&jobs.Job{}); g.Main != nil || g.Clips != nil {
+	if g := groupTitles(&jobs.Job{}, nil); g.Main != nil || g.Clips != nil {
 		t.Error("no scan, yet groups")
 	}
 }
@@ -135,5 +135,48 @@ func TestViewDecisionSaysWhatAutoImportDid(t *testing.T) {
 	v := viewDecision(&jobs.Selection{Confidence: jobs.High, Wait: "Radarr already has Alien (1979)"})
 	if v.Auto != "Not ripped on its own: Radarr already has Alien (1979)." {
 		t.Errorf("wait: %q", v.Auto)
+	}
+}
+
+// The cuts to choose between say how they differ, and which is nearest to
+// the film's listed length (decisions D109, D110).
+func TestCompareCuts(t *testing.T) {
+	at := func(m, s int) time.Duration { return time.Duration(m)*time.Minute + time.Duration(s)*time.Second }
+	job := func(a, b time.Duration) *jobs.Job {
+		return &jobs.Job{Titles: []int{14}, Selection: &jobs.Selection{Choices: []int{14, 30}, Editions: map[int]string{14: "Director's Edition"}},
+			Disc: &makemkv.Disc{Titles: []makemkv.Title{{Index: 30, Duration: b}, {Index: 14, Duration: a}, {Index: 2, Duration: at(100, 0)}}}}
+	}
+	khan := job(at(116, 31), at(113, 3))
+	g := groupTitles(khan, &jobs.Movie{Runtime: 113})
+	if !g.Choice || !slices.Equal(indexes(g.Main), []int{14, 30}) || !slices.Equal(indexes(g.Cuts), []int{2}) {
+		t.Fatalf("choice %v, main %v, cuts %v", g.Choice, indexes(g.Main), indexes(g.Cuts))
+	}
+	if g.Main[0].Longer != at(3, 28) || g.Main[1].Longer != 0 {
+		t.Errorf("longer by %v and %v", g.Main[0].Longer, g.Main[1].Longer)
+	}
+	if g.Main[0].Nearest || !g.Main[1].Nearest {
+		t.Error("the theatrical cut is the one nearest the listed length")
+	}
+	if g.Main[0].Edition != "Director's Edition" || g.Main[1].Edition != "" {
+		t.Errorf("editions %q and %q", g.Main[0].Edition, g.Main[1].Edition)
+	}
+	for name, c := range map[string]struct {
+		j *jobs.Job
+		m *jobs.Movie
+	}{
+		"no movie":     {khan, nil},
+		"no runtime":   {khan, &jobs.Movie{}},
+		"far from all": {khan, &jobs.Movie{Runtime: 109}},
+		"a tie":        {job(at(116, 0), at(114, 0)), &jobs.Movie{Runtime: 115}},
+	} {
+		if g := groupTitles(c.j, c.m); g.Main[0].Nearest || g.Main[1].Nearest {
+			t.Errorf("%s: yet one is said to be nearest", name)
+		}
+	}
+
+	// Approved before: the user's own answer, even an empty one, stands.
+	khan.Target = jobs.TargetRadarr
+	if g := groupTitles(khan, nil); g.Main[0].Edition != "" {
+		t.Errorf("the suggestion %q is back over the user's answer", g.Main[0].Edition)
 	}
 }

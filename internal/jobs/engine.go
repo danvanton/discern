@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -187,7 +188,7 @@ func (e *Engine) step(ctx context.Context, j *Job) error {
 		if err := checkTitles(j.Disc, sel.Titles); err != nil {
 			return e.fail(ctx, j, "select", err)
 		}
-		j.Titles, j.Note, j.Selection = sel.Titles, sel.Reason, &sel
+		j.Titles, j.Note, j.Selection, j.Edition = sel.Titles, sel.Reason, &sel, ""
 		// TheDiscDB's movie fills in one the disc's name didn't find; when
 		// both are known and differ, the selector holds (decision D47).
 		if j.Movie == nil && sel.Movie != nil {
@@ -205,7 +206,7 @@ func (e *Engine) step(ctx context.Context, j *Job) error {
 				j.Note = "not ripped on its own: " + err.Error()
 				return e.move(ctx, j, NeedsYou, j.Note)
 			}
-			j.Target = t
+			j.Target, j.Edition = t, sel.Editions[sel.Titles[0]]
 			// The note says so on the job's page, not only in its history.
 			j.Note = "ripped without asking (auto-import): " + sel.Reason
 			return e.move(ctx, j, Ripping, j.Note)
@@ -440,22 +441,38 @@ func (e *Engine) failIn(ctx context.Context, j *Job, resumeIn State, what string
 	return e.move(ctx, j, Failed, j.Note)
 }
 
-// Approve is the user's answer in NeedsYou: rip these titles.
-//
-// movie, if not nil, replaces the identified movie: the user corrected it.
-// A job can't be approved without a movie, because the import needs one.
-// langs, if not nil, is this disc's own track choice (decision D34); nil
-// leaves the Settings page's choice in charge. part, if not nil, makes the
-// disc part Number of Of of its movie (decisions D75-D78): it joins the
-// movie's open set, or starts one; its Set is filled in here. A zero Part
-// says the disc is the whole movie, and takes it out of any set. nil keeps
-// the part a job already has: a part back in NeedsYou (a backup short of
-// room) stays in its set.
+// Approval is the user's answer to a job in NeedsYou.
+type Approval struct {
+	// Titles is the title to rip. The import files one per movie, so more
+	// than one is refused (decision D113).
+	Titles []int
+	// Edition is the chosen title's cut, "" for none (decision D110).
+	Edition string
+	// Movie, if not nil, replaces the identified movie: the user corrected
+	// it. A job can't be approved without a movie, because the import
+	// needs one.
+	Movie *Movie
+	// Languages, if not nil, is this disc's own track choice (decision
+	// D34); nil leaves the Settings page's choice in charge.
+	Languages *lang.Choice
+	Strategy  Strategy
+	// Part, if not nil, makes the disc part Number of Of of its movie
+	// (decisions D75-D78): it joins the movie's open set, or starts one;
+	// its Set is filled in by Approve. A zero Part says the disc is the
+	// whole movie, and takes it out of any set. nil keeps the part a job
+	// already has: a part back in NeedsYou (a backup short of room) stays
+	// in its set.
+	Part *Part
+}
+
+// Approve is the user's answer in NeedsYou: rip this title.
 //
 // A part number another disc of the set holds is refused (ErrPartTaken,
 // naming that job), unless that disc failed: then the new disc replaces it,
 // and only the failed job is cancelled (decision D77).
-func (e *Engine) Approve(ctx context.Context, id int64, titles []int, movie *Movie, langs *lang.Choice, s Strategy, part *Part) error {
+func (e *Engine) Approve(ctx context.Context, id int64, a Approval) error {
+	titles, movie, part := a.Titles, a.Movie, a.Part
+	edition := strings.TrimSpace(a.Edition)
 	j, err := e.store.Job(ctx, id)
 	if err != nil {
 		return err
@@ -467,6 +484,13 @@ func (e *Engine) Approve(ctx context.Context, id int64, titles []int, movie *Mov
 		return ErrNoTitles
 	}
 	if err := checkTitles(j.Disc, titles); err != nil {
+		return err
+	}
+	if len(titles) > 1 {
+		// Refused here, not at the import: that is an hour of ripping later.
+		return errors.New("choose one title: Discern imports one file per movie")
+	}
+	if err := CheckEdition(edition); err != nil {
 		return err
 	}
 	if movie != nil {
@@ -517,10 +541,6 @@ func (e *Engine) Approve(ctx context.Context, id int64, titles []int, movie *Mov
 		j.Part = &Part{Set: set, Number: part.Number, Of: part.Of}
 	}
 	if j.Part != nil {
-		// A part is one piece of the film: the join appends one file per disc.
-		if len(titles) != 1 {
-			return e.dropSet(ctx, opened, errors.New("a part of a set rips one title: choose the film's title only"))
-		}
 		if err := e.takePart(ctx, j); err != nil {
 			return e.dropSet(ctx, opened, err)
 		}
@@ -529,16 +549,20 @@ func (e *Engine) Approve(ctx context.Context, id int64, titles []int, movie *Mov
 		agreed := sel.Movie != nil && sel.Movie.TMDbID == j.Movie.TMDbID && sameTitles(sel.Titles, titles)
 		sel.Agreed = &agreed
 	}
-	j.Titles, j.Note, j.Languages, j.Strategy = slices.Clone(titles), "", langs, s
+	j.Titles, j.Note, j.Languages, j.Strategy, j.Edition = slices.Clone(titles), "", a.Languages, a.Strategy, edition
 	into := "Radarr"
 	if j.Target == TargetLibrary {
 		into = "the library"
 	}
-	note := fmt.Sprintf("approved titles %v into %s", titles, into)
+	note := fmt.Sprintf("approved title %d", titles[0])
+	if edition != "" {
+		note += " (" + edition + ")"
+	}
+	note += " into " + into
 	if j.Part != nil {
 		note += fmt.Sprintf(" as part %d of %d", j.Part.Number, j.Part.Of)
 	}
-	if s == Backup {
+	if a.Strategy == Backup {
 		note += " with backup + remux"
 	}
 	return e.dropSet(ctx, opened, e.move(ctx, j, Ripping, note))
@@ -614,9 +638,10 @@ func (e *Engine) Retry(ctx context.Context, id int64) error {
 	case Ripping, BackingUp, Remuxing, Verifying, Joining, Importing:
 		to = j.FailedIn
 	default:
-		// A fresh scan may find another disc: the strategy and its place in
-		// a set are chosen again on approval.
-		j.Strategy, j.Part = Unset, nil
+		// A fresh scan may find another disc: everything the approval chose
+		// is chosen again. A target left here would tell the review page
+		// that its edition was answered too.
+		j.Strategy, j.Part, j.Target, j.Edition = Unset, nil, "", ""
 	}
 	j.FailedIn, j.Note, j.Failure = "", "", keepBundle(j.Failure)
 	return e.move(ctx, j, to, "retry")

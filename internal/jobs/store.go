@@ -70,8 +70,8 @@ var (
 	// ErrTargetHasMovie means a job was approved for a film its import
 	// target already has (decision D105): the rip couldn't be imported.
 	ErrTargetHasMovie = errors.New("the import target already has this film")
-	// ErrNoTitles means a job was approved with no title ticked.
-	ErrNoTitles = errors.New("choose at least one title")
+	// ErrNoTitles means a job was approved with no title picked.
+	ErrNoTitles = errors.New("choose the title to rip")
 	// ErrDiscChanged is returned by Steps.CheckDisc when the drive holds a
 	// different disc from the one the job scanned.
 	ErrDiscChanged = errors.New("the disc in the drive is not the one this job scanned")

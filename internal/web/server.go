@@ -58,7 +58,7 @@ type Backend interface {
 	DriveList() []string
 	Pending(drive string) bool
 	DiscInserted(ctx context.Context, drive string) (*jobs.Job, error)
-	Approve(ctx context.Context, id int64, titles []int, movie *jobs.Movie, langs *settings.Languages, s jobs.Strategy, part *jobs.Part) error
+	Approve(ctx context.Context, id int64, a jobs.Approval) error
 	// RetryWithBackup rips a job that failed ripping again with Backup +
 	// remux (D69).
 	RetryWithBackup(ctx context.Context, id int64) error
@@ -542,6 +542,14 @@ func (s *server) showJob(w http.ResponseWriter, r *http.Request, status int, msg
 			shown, pick = &form, r.PostForm.Get("tmdb_id")
 			name, year = r.PostForm.Get("movie_name"), r.PostForm.Get("movie_year")
 		}
+		// A search or a pick carries the title and editions chosen so far
+		// (cuts.js), so changing the movie doesn't change the cut.
+		carried := r.Method == http.MethodGet && r.URL.Query().Has("title") && fromThisSite(r)
+		if carried {
+			form := *j
+			form.Titles = postedTitles(r.URL.Query())
+			shown = &form
+		}
 		id, _ := strconv.Atoi(strings.TrimSpace(pick))
 		var problem string
 		typed, typedErr := typedMovie(name, year)
@@ -557,6 +565,10 @@ func (s *server) showJob(w http.ResponseWriter, r *http.Request, status int, msg
 		}
 		if r.Method == http.MethodPost {
 			d.Review.Part = postedPartForm(r.PostForm)
+			d.Review.Groups.setEditions(r.PostForm)
+		}
+		if carried {
+			d.Review.Groups.setEditions(r.URL.Query())
 		}
 		if d.Error == "" {
 			d.Error = problem
@@ -709,14 +721,23 @@ func (s *server) approve(w http.ResponseWriter, r *http.Request) {
 		s.showJob(w, r, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	if err := s.b.Approve(r.Context(), j.ID, titles, movie, discLanguages(r.PostForm), strategy, part); err != nil {
+	a := jobs.Approval{Titles: titles, Movie: movie, Languages: discLanguages(r.PostForm), Strategy: strategy, Part: part}
+	if len(titles) == 1 {
+		a.Edition = r.PostForm.Get(editionField(titles[0]))
+		if other, ok := strayEdition(j, titles[0], r.PostForm); ok {
+			s.showJob(w, r, http.StatusUnprocessableEntity, fmt.Sprintf(
+				"You named an edition for title %d, but title %d is picked. Pick title %d, or empty its edition box.", other, titles[0], other))
+			return
+		}
+	}
+	if err := s.b.Approve(r.Context(), j.ID, a); err != nil {
 		msg := err.Error()
 		if errors.Is(err, jobs.ErrNoMovie) {
 			// Worded here, where the form is: the engine doesn't know the page.
 			msg = "Choose the movie first: search for it by name above the titles."
 		}
 		if errors.Is(err, jobs.ErrNoTitles) && j.Selection != nil && len(j.Selection.Choices) > 0 {
-			msg = "Choose a cut: tick one of the main titles TheDiscDB names."
+			msg = "Choose a cut: pick one of the titles at the top."
 		}
 		s.showJob(w, r, http.StatusUnprocessableEntity, msg)
 		return
