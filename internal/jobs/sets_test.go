@@ -23,7 +23,7 @@ func (e *env) part(t *testing.T, drive string, n, of int) *jobs.Job {
 	if err := e.engine.Run(ctx, j.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Direct, &jobs.Part{Number: n, Of: of}); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Strategy: jobs.Direct, Part: &jobs.Part{Number: n, Of: of}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.engine.Run(ctx, j.ID); err != nil {
@@ -118,7 +118,7 @@ func TestApprovingAPartIsChecked(t *testing.T) {
 		{[]int{0}, jobs.Part{Number: 1, Of: 2}, jobs.ErrPartTaken},
 		{[]int{0}, jobs.Part{Number: 2, Of: 3}, jobs.ErrSetUnsure},
 	} {
-		err := e.engine.Approve(ctx, j.ID, c.titles, nil, nil, jobs.Direct, &c.part)
+		err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: c.titles, Strategy: jobs.Direct, Part: &c.part})
 		if err == nil || (c.want != nil && !errors.Is(err, c.want)) {
 			t.Errorf("titles %v, part %+v: err = %v, want %v", c.titles, c.part, err, c.want)
 		}
@@ -158,7 +158,7 @@ func TestCancellingAPartCancelsTheSet(t *testing.T) {
 	one, _ := e.store.CreateJob(ctx, "/dev/sr0")
 	e.engine.Run(ctx, one.ID)
 	e.steps.failIn = ""
-	e.engine.Approve(ctx, one.ID, []int{0}, nil, nil, jobs.Direct, &jobs.Part{Number: 1, Of: 2})
+	e.engine.Approve(ctx, one.ID, jobs.Approval{Titles: []int{0}, Strategy: jobs.Direct, Part: &jobs.Part{Number: 1, Of: 2}})
 	e.engine.Run(ctx, one.ID)
 	e.steps.failIn = "rip"
 	two := e.part(t, "/dev/sr0", 2, 2) // fails ripping
@@ -244,7 +244,7 @@ func TestReapprovingAPartKeepsItsSet(t *testing.T) {
 	e := newEnv(t, &fakeSteps{fallbackErr: fmt.Errorf("%w: need 100 GB", jobs.ErrNoRoom)})
 	j, _ := e.store.CreateJob(ctx, "/dev/sr0")
 	e.engine.Run(ctx, j.ID)
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Backup, &jobs.Part{Number: 1, Of: 2}); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Strategy: jobs.Backup, Part: &jobs.Part{Number: 1, Of: 2}}); err != nil {
 		t.Fatal(err)
 	}
 	e.engine.Run(ctx, j.ID)
@@ -252,7 +252,7 @@ func TestReapprovingAPartKeepsItsSet(t *testing.T) {
 		t.Fatalf("job is %s, want needs_you (no room)", st)
 	}
 	e.steps.fallbackErr = nil
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Unset, nil); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}}); err != nil {
 		t.Fatal(err)
 	}
 	e.engine.Run(ctx, j.ID)
@@ -268,10 +268,10 @@ func TestARefusedApprovalLeavesNoEmptySet(t *testing.T) {
 	e := newEnv(t, &fakeSteps{})
 	j, _ := e.store.CreateJob(ctx, "/dev/sr0")
 	e.engine.Run(ctx, j.ID)
-	if err := e.engine.Approve(ctx, j.ID, []int{0, 1}, nil, nil, jobs.Direct, &jobs.Part{Number: 1, Of: 3}); err == nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0, 1}, Strategy: jobs.Direct, Part: &jobs.Part{Number: 1, Of: 3}}); err == nil {
 		t.Fatal("a part with two titles was approved")
 	}
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Direct, &jobs.Part{Number: 1, Of: 2}); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Strategy: jobs.Direct, Part: &jobs.Part{Number: 1, Of: 2}}); err != nil {
 		t.Errorf("approving as 1 of 2 after a refused 1 of 3: %v", err)
 	}
 }
@@ -290,11 +290,11 @@ func TestANewDiscReplacesAFailedPart(t *testing.T) {
 	e.steps.failIn = ""
 	taken, _ := e.store.CreateJob(ctx, "/dev/sr0")
 	e.engine.Run(ctx, taken.ID)
-	err := e.engine.Approve(ctx, taken.ID, []int{0}, nil, nil, jobs.Direct, &jobs.Part{Number: 1, Of: 2})
+	err := e.engine.Approve(ctx, taken.ID, jobs.Approval{Titles: []int{0}, Strategy: jobs.Direct, Part: &jobs.Part{Number: 1, Of: 2}})
 	if !errors.Is(err, jobs.ErrPartTaken) || !strings.Contains(err.Error(), fmt.Sprintf("job %d", one.ID)) {
 		t.Errorf("part 1 again: err = %v, want ErrPartTaken naming job %d", err, one.ID)
 	}
-	if err := e.engine.Approve(ctx, taken.ID, []int{0}, nil, nil, jobs.Direct, &jobs.Part{Number: 2, Of: 2}); err != nil {
+	if err := e.engine.Approve(ctx, taken.ID, jobs.Approval{Titles: []int{0}, Strategy: jobs.Direct, Part: &jobs.Part{Number: 2, Of: 2}}); err != nil {
 		t.Fatal(err)
 	}
 	e.engine.Run(ctx, taken.ID)
@@ -324,5 +324,65 @@ func TestAJoinWithAPartMissingFails(t *testing.T) {
 	}
 	if n := strings.Count(strings.Join(e.steps.ran(), " "), "join"); n != 1 {
 		t.Errorf("Join ran %d times, want once (the first, failed one)", n)
+	}
+}
+
+// The joined film's edition is the joining part's, or, when it has none, the
+// first part's that has one (decision D111).
+func TestTheJoinerTakesTheEdition(t *testing.T) {
+	for _, c := range []struct{ one, two, want string }{
+		{"Extended Edition", "", "Extended Edition"},
+		{"Extended Edition", "extended edition", "extended edition"},
+		{"", "", ""},
+	} {
+		e := newEnv(t, &fakeSteps{})
+		var last *jobs.Job
+		for i, edition := range []string{c.one, c.two} {
+			last, _ = e.store.CreateJob(ctx, fmt.Sprintf("/dev/sr%d", i))
+			e.engine.Run(ctx, last.ID)
+			a := jobs.Approval{Titles: []int{0}, Edition: edition, Strategy: jobs.Direct, Part: &jobs.Part{Number: 2 - i, Of: 2}} // part 1 comes last, and joins
+			if err := e.engine.Approve(ctx, last.ID, a); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.engine.Run(ctx, last.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, _ := e.store.Job(ctx, last.ID); got.State != jobs.Done || got.Edition != c.want {
+			t.Errorf("%q and %q: %s with edition %q", c.one, c.two, got.State, got.Edition)
+		}
+	}
+}
+
+// Two parts that name different editions may be halves of different cuts, so
+// the second is refused, still waiting, and can be approved under the same
+// name (decision D114).
+func TestPartsWithDifferentEditionsAreRefused(t *testing.T) {
+	e := newEnv(t, &fakeSteps{})
+	approval := func(n int, edition string) jobs.Approval {
+		return jobs.Approval{Titles: []int{0}, Edition: edition, Strategy: jobs.Direct, Part: &jobs.Part{Number: n, Of: 2}}
+	}
+	one, _ := e.store.CreateJob(ctx, "/dev/sr0")
+	e.engine.Run(ctx, one.ID)
+	if err := e.engine.Approve(ctx, one.ID, approval(1, "Extended Edition")); err != nil {
+		t.Fatal(err)
+	}
+	e.engine.Run(ctx, one.ID)
+	two, _ := e.store.CreateJob(ctx, "/dev/sr1")
+	e.engine.Run(ctx, two.ID)
+	if err := e.engine.Approve(ctx, two.ID, approval(2, "Theatrical Cut")); err == nil || !strings.Contains(err.Error(), "Extended Edition") {
+		t.Fatalf("err = %v", err)
+	}
+	if got, _ := e.store.Job(ctx, two.ID); got.State != jobs.NeedsYou || got.Edition != "" || got.Part != nil {
+		t.Fatalf("after the refusal: %s, edition %q, part %v", got.State, got.Edition, got.Part)
+	}
+	if err := e.engine.Approve(ctx, two.ID, approval(2, "Extended Edition")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.engine.Run(ctx, two.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.store.Job(ctx, two.ID); got.State != jobs.Done {
+		t.Errorf("the set ended %s", got.State)
 	}
 }

@@ -33,6 +33,8 @@ type fakeSteps struct {
 	trial       bool                // Select returns Trial
 	noMovie     bool                // Identify finds no movie
 	selMovie    *jobs.Movie         // the movie Select's TheDiscDB match names
+	editions    map[int]string      // the cuts Select names
+	importNote  string              // what Import tells the user
 	discChanged bool                // CheckDisc reports a different disc
 	checks      int                 // how often CheckDisc ran
 	failIn      string              // the step that returns an error
@@ -92,7 +94,7 @@ func (f *fakeSteps) Identify(context.Context, *jobs.Job) (*jobs.Movie, error) {
 }
 func (f *fakeSteps) Select(context.Context, *jobs.Job) (jobs.Selection, error) {
 	return jobs.Selection{Titles: []int{0}, Auto: f.auto, Trial: f.trial, Reason: "longest title", Confidence: jobs.Medium,
-		Reasons: []string{"longest title"}, Movie: f.selMovie}, f.record("select")
+		Reasons: []string{"longest title"}, Movie: f.selMovie, Editions: f.editions}, f.record("select")
 }
 func (f *fakeSteps) Rip(ctx context.Context, j *jobs.Job, dir string, progress func(float64)) error {
 	if f.ripSawDir != nil {
@@ -145,11 +147,11 @@ func (f *fakeSteps) Remux(_ context.Context, _ *jobs.Job, backupDir, dir string,
 	return f.remuxNote, f.record("remux")
 }
 func (f *fakeSteps) Verify(context.Context, *jobs.Job, string) error { return f.record("verify") }
-func (f *fakeSteps) Import(_ context.Context, _ *jobs.Job, dir string) error {
+func (f *fakeSteps) Import(_ context.Context, _ *jobs.Job, dir string) (string, error) {
 	if f.importDone != nil {
 		f.importDone(dir)
 	}
-	return f.record("import")
+	return f.importNote, f.record("import")
 }
 
 type env struct {
@@ -235,13 +237,13 @@ func TestJobWaitsForApprovalThenFinishes(t *testing.T) {
 	if st := e.state(t, j.ID); st != jobs.NeedsYou {
 		t.Fatalf("state = %s, want needs_you", st)
 	}
-	if err := e.engine.Approve(ctx, j.ID, []int{7}, nil, nil, jobs.Direct, nil); err == nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{7}, Strategy: jobs.Direct}); err == nil {
 		t.Error("approved a title that isn't on the disc")
 	}
-	if err := e.engine.Approve(ctx, j.ID, nil, nil, nil, jobs.Direct, nil); err == nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Strategy: jobs.Direct}); err == nil {
 		t.Error("approved no titles")
 	}
-	if err := e.engine.Approve(ctx, j.ID, []int{1}, nil, nil, jobs.Direct, nil); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{1}, Strategy: jobs.Direct}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.engine.Run(ctx, j.ID); err != nil {
@@ -322,7 +324,7 @@ func TestWithdrawRacingAnApproval(t *testing.T) {
 			ok, _ := e.engine.Withdraw(ctx, j.ID, "the disc was taken out")
 			withdrawn <- ok
 		}()
-		approveErr := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Direct, nil)
+		approveErr := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Strategy: jobs.Direct})
 		if approveErr == nil {
 			if err := e.engine.Run(ctx, j.ID); err != nil {
 				t.Fatalf("round %d: the approved job couldn't run: %v", i, err)
@@ -359,7 +361,7 @@ func TestWithdrawLosesToAnEarlierApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	waiting, _ := e.store.Job(ctx, j.ID)
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Direct, nil); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Strategy: jobs.Direct}); err != nil {
 		t.Fatal(err)
 	}
 	stale := jobs.NewEngine(staleStore{Store: e.store, stale: waiting}, e.steps, e.stage, nil)
@@ -841,7 +843,7 @@ func TestApprovingATrialRecordsAgreement(t *testing.T) {
 		agreed bool
 	}{
 		{"same", []int{0}, nil, true},
-		{"other titles", []int{0, 1}, nil, false},
+		{"another title", []int{1}, nil, false},
 		{"other movie", []int{0}, &jobs.Movie{TMDbID: 2, Title: "Other"}, false},
 	} {
 		e := newEnv(t, &fakeSteps{trial: true, selMovie: movie})
@@ -849,7 +851,7 @@ func TestApprovingATrialRecordsAgreement(t *testing.T) {
 		if err := e.engine.Run(ctx, j.ID); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.engine.Approve(ctx, j.ID, c.titles, c.movie, nil, jobs.Direct, nil); err != nil {
+		if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: c.titles, Movie: c.movie, Strategy: jobs.Direct}); err != nil {
 			t.Fatal(err)
 		}
 		got, _ := e.store.Job(ctx, j.ID)
@@ -869,7 +871,7 @@ func TestApprovingATrialRecordsAgreement(t *testing.T) {
 	e := newEnv(t, &fakeSteps{selMovie: movie})
 	j, _ := e.store.CreateJob(ctx, "/dev/sr0")
 	e.engine.Run(ctx, j.ID)
-	e.engine.Approve(ctx, j.ID, []int{0}, nil, nil, jobs.Direct, nil)
+	e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Strategy: jobs.Direct})
 	if got, _ := e.store.Job(ctx, j.ID); got.Selection.Agreed != nil {
 		t.Error("agreement recorded outside a trial")
 	}
@@ -882,11 +884,11 @@ func TestApproveCanCorrectTheMovie(t *testing.T) {
 	e := newEnv(t, &fakeSteps{auto: false})
 	j, _ := e.store.CreateJob(ctx, "/dev/sr0")
 	e.engine.Run(ctx, j.ID)
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, &jobs.Movie{TMDbID: 0}, nil, jobs.Direct, nil); err == nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Movie: &jobs.Movie{TMDbID: 0}, Strategy: jobs.Direct}); err == nil {
 		t.Error("approved a movie without a TMDb id")
 	}
 	fixed := &jobs.Movie{TMDbID: 559, Title: "Spider-Man 3", Year: 2007}
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, fixed, nil, jobs.Direct, nil); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Movie: fixed, Strategy: jobs.Direct}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := e.store.Job(ctx, j.ID); got.Movie == nil || got.Movie.TMDbID != 559 {
@@ -931,22 +933,22 @@ func TestApproveTakesTheTarget(t *testing.T) {
 	e.engine.Run(ctx, j.ID)
 
 	targetErr = errors.New("staging and the library are on different filesystems")
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, movie, nil, jobs.Direct, nil); err == nil || !strings.Contains(err.Error(), "different filesystems") {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Movie: movie, Strategy: jobs.Direct}); err == nil || !strings.Contains(err.Error(), "different filesystems") {
 		t.Errorf("a target that isn't ready: %v", err)
 	}
 	targetErr, has = nil, "the library already has Alien (1979)"
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, movie, nil, jobs.Direct, nil); !errors.Is(err, jobs.ErrTargetHasMovie) || err.Error() != "the library already has Alien (1979)" {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Movie: movie, Strategy: jobs.Direct}); !errors.Is(err, jobs.ErrTargetHasMovie) || err.Error() != "the library already has Alien (1979)" {
 		t.Errorf("a film the target has: %v", err)
 	}
 	has, hasErr = "", errors.New("permission denied")
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, movie, nil, jobs.Direct, nil); err == nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Movie: movie, Strategy: jobs.Direct}); err == nil {
 		t.Error("approved though the target couldn't be asked")
 	}
 	if got, _ := e.store.Job(ctx, j.ID); got.State != jobs.NeedsYou || got.Target != "" {
 		t.Fatalf("refused approvals changed the job: %s, target %q", got.State, got.Target)
 	}
 	hasErr = nil
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, movie, nil, jobs.Direct, nil); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Movie: movie, Strategy: jobs.Direct}); err != nil {
 		t.Fatal(err)
 	}
 	// A switch afterwards doesn't move the job.
@@ -972,19 +974,19 @@ func TestApproveATypedMovie(t *testing.T) {
 		{Title: strings.Repeat("a", jobs.MaxMovieTitle+1)},
 		{Title: "x", Year: 1869}, {Title: "x", Year: 2201}, {Title: "\xff"},
 	} {
-		if err := e.engine.Approve(ctx, j.ID, []int{0}, bad, nil, jobs.Direct, nil); err == nil {
+		if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Movie: bad, Strategy: jobs.Direct}); err == nil {
 			t.Errorf("approved movie %+v", bad)
 		}
 	}
 	target = jobs.TargetRadarr
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, typed, nil, jobs.Direct, nil); err == nil || !strings.Contains(err.Error(), "Radarr needs") {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Movie: typed, Strategy: jobs.Direct}); err == nil || !strings.Contains(err.Error(), "Radarr needs") {
 		t.Errorf("Radarr without an id: %v", err)
 	}
 	target = jobs.TargetLibrary
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, typed, nil, jobs.Direct, &jobs.Part{Number: 1, Of: 2}); err == nil || !strings.Contains(err.Error(), "split across discs") {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Movie: typed, Strategy: jobs.Direct, Part: &jobs.Part{Number: 1, Of: 2}}); err == nil || !strings.Contains(err.Error(), "split across discs") {
 		t.Errorf("a set without an id: %v", err)
 	}
-	if err := e.engine.Approve(ctx, j.ID, []int{0}, typed, nil, jobs.Direct, nil); err != nil {
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Movie: typed, Strategy: jobs.Direct}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := e.store.Job(ctx, j.ID); got.Movie == nil || got.Movie.Title != "Obscure Film" || got.Movie.TMDbID != 0 {
@@ -1036,6 +1038,110 @@ func TestMovieValidate(t *testing.T) {
 	} {
 		if err := c.m.Validate(); (err == nil) != c.ok {
 			t.Errorf("%+v: err = %v", c.m, err)
+		}
+	}
+}
+
+// The approved title's edition is saved with the job (decision D110), and
+// what can't be one, or a second title (D113), is refused with the job still
+// waiting.
+func TestApprovingAnEdition(t *testing.T) {
+	e := newEnv(t, &fakeSteps{selMovie: &jobs.Movie{TMDbID: 1, Title: "Sample"}})
+	j, _ := e.store.CreateJob(ctx, "/dev/sr0")
+	if err := e.engine.Run(ctx, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	for name, a := range map[string]jobs.Approval{
+		"two titles":     {Titles: []int{0, 1}},
+		"a brace":        {Titles: []int{0}, Edition: "Cut} {tmdb-1"},
+		"a path":         {Titles: []int{0}, Edition: "../Cut"},
+		"a backslash":    {Titles: []int{0}, Edition: `a\b`},
+		"a line break":   {Titles: []int{0}, Edition: "Final\nCut"},
+		"broken UTF-8":   {Titles: []int{0}, Edition: "Cut\xff"},
+		"61 characters":  {Titles: []int{0}, Edition: strings.Repeat("é", 61)},
+		"a square brace": {Titles: []int{0}, Edition: "[4K]"},
+	} {
+		if err := e.engine.Approve(ctx, j.ID, a); err == nil {
+			t.Fatalf("%s was approved", name)
+		}
+	}
+	if got, _ := e.store.Job(ctx, j.ID); got.State != jobs.NeedsYou || got.Edition != "" {
+		t.Fatalf("after the refusals: %s, edition %q", got.State, got.Edition)
+	}
+	if err := jobs.CheckEdition(strings.Repeat("é", 60)); err != nil {
+		t.Errorf("60 characters: %v", err)
+	}
+	if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{1}, Edition: "  Director's Cut "}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := e.store.Job(ctx, j.ID)
+	events, _ := e.store.Events(ctx, j.ID)
+	if got.Edition != "Director's Cut" || !slices.Equal(got.Titles, []int{1}) {
+		t.Errorf("saved title %v, edition %q", got.Titles, got.Edition)
+	}
+	if note := events[len(events)-1].Note; note != "approved title 1 (Director's Cut) into Radarr" {
+		t.Errorf("history says %q", note)
+	}
+}
+
+// Auto-import takes the edition the selector found, for the title it rips.
+func TestAutoImportTakesTheEdition(t *testing.T) {
+	e := newEnv(t, &fakeSteps{auto: true, selMovie: &jobs.Movie{TMDbID: 1, Title: "Sample"}, editions: map[int]string{0: "Final Cut", 1: "Theatrical Cut"}})
+	j, _ := e.store.CreateJob(ctx, "/dev/sr0")
+	if err := e.engine.Run(ctx, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.store.Job(ctx, j.ID); got.State != jobs.Done || got.Edition != "Final Cut" {
+		t.Errorf("%s with edition %q", got.State, got.Edition)
+	}
+}
+
+// A Retry that scans again forgets the approval's target and edition: the
+// disc may be another one, and the review page reads a target as "answered
+// before" (decision D110). A Retry of the rip keeps both.
+func TestRetryForgetsTheEditionWithTheScan(t *testing.T) {
+	for in, kept := range map[jobs.State]bool{jobs.Detected: false, jobs.Ripping: true} {
+		e := newEnv(t, &fakeSteps{selMovie: &jobs.Movie{TMDbID: 1, Title: "Sample"}, failIn: "rip"})
+		j, _ := e.store.CreateJob(ctx, "/dev/sr0")
+		e.engine.Run(ctx, j.ID)
+		if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}, Edition: "Final Cut"}); err != nil {
+			t.Fatal(err)
+		}
+		e.engine.Run(ctx, j.ID)
+		failed, _ := e.store.Job(ctx, j.ID)
+		failed.FailedIn = in // Detected: CheckDisc found another disc
+		if err := e.store.Move(ctx, failed, jobs.Failed, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.engine.Retry(ctx, j.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := e.store.Job(ctx, j.ID)
+		if (got.Edition == "Final Cut") != kept || (got.Target != "") != kept {
+			t.Errorf("retried from %s: edition %q, target %q", in, got.Edition, got.Target)
+		}
+	}
+}
+
+// What the import has to say stays on the finished job, beside what an
+// earlier step said, and is in the history.
+func TestTheImportsNoteIsKept(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		e := newEnv(t, &fakeSteps{auto: auto, importNote: "the name lacks the edition"})
+		j, _ := e.store.CreateJob(ctx, "/dev/sr0")
+		e.engine.Run(ctx, j.ID)
+		want := "ripped without asking (auto-import): longest title. the name lacks the edition"
+		if !auto {
+			want = "the name lacks the edition"
+			if err := e.engine.Approve(ctx, j.ID, jobs.Approval{Titles: []int{0}}); err != nil {
+				t.Fatal(err)
+			}
+			e.engine.Run(ctx, j.ID)
+		}
+		got, _ := e.store.Job(ctx, j.ID)
+		events, _ := e.store.Events(ctx, j.ID)
+		if got.State != jobs.Done || got.Note != want || events[len(events)-1].Note != "the name lacks the edition" {
+			t.Errorf("auto %v: %s, note %q", auto, got.State, got.Note)
 		}
 	}
 }

@@ -78,7 +78,24 @@ type titleRow struct {
 	makemkv.Title
 	Chosen bool
 	Label  *jobs.TitleLabel // what TheDiscDB says it is, if it knows the disc
+
+	// CanEdit is true for a title that may be the film: its row has a box
+	// for the edition (decision D110), filled with Edition.
+	CanEdit bool
+	Edition string
+	// For cuts shown side by side (decision D110): how much longer than the
+	// shortest of them this one is, and whether its length is the nearest
+	// to the film's listed runtime (decision D109).
+	Longer  time.Duration
+	Nearest bool
 }
+
+// EditionField is the name of the row's edition box in the form.
+func (r titleRow) EditionField() string { return editionField(r.Index) }
+
+// editionField names title idx's edition box: each title has its own, and
+// only the chosen title's counts.
+func editionField(idx int) string { return "edition_" + strconv.Itoa(idx) }
 
 // decisionView is the selector's decision as the page shows it
 // (decision D43): how sure it is, what would stop it acting alone, and
@@ -123,6 +140,9 @@ func viewDecision(sel *jobs.Selection) *decisionView {
 
 // titleGroups is the disc's titles grouped against the chosen ones (D32).
 type titleGroups struct {
+	// Choice is true when Main holds cuts to choose one of, shown side by
+	// side (decision D110).
+	Choice bool
 	Main   []titleRow // the chosen titles: the suggestion, until the user changes it
 	Cuts   []titleRow // at least cutShare of the main length: maybe another cut
 	Extras []titleRow // from clipLength up to that
@@ -132,21 +152,34 @@ type titleGroups struct {
 const (
 	cutShare   = 0.75
 	clipLength = 2 * time.Minute
+	// A cut is only said to be nearest the film's listed length when it is
+	// this near: runtimes are whole minutes, and discs add logos.
+	nearRuntime = 3 * time.Minute
 )
+
+// editions are the names the edition boxes suggest (decision D109); any
+// other can be typed.
+var editions = []string{
+	"Theatrical Cut", "Director's Cut", "Extended Edition", "Extended Cut", "Unrated", "Uncut", "Ultimate Cut",
+	"Final Cut", "Special Edition", "Collector's Edition", "Anniversary Edition", "Criterion Collection",
+	"Remastered", "Redux", "Roadshow Version", "IMAX",
+}
 
 // groupTitles sorts the disc's titles into the review page's groups, each
 // longest first. The chosen titles come first, with the cuts the user must
-// choose between (decision D49), unticked. The main length is the longest
-// of those, or the longest title's if there are none.
-func groupTitles(j *jobs.Job) titleGroups {
+// choose between (decisions D49, D108). The main length is the longest of
+// those, or the longest title's if there are none. m is the movie as the
+// page shows it, nil if unknown: its runtime can hint at a cut.
+func groupTitles(j *jobs.Job, m *jobs.Movie) titleGroups {
 	var g titleGroups
 	if j.Disc == nil {
 		return g
 	}
 	var choices []int
 	var labels map[int]jobs.TitleLabel
+	var names map[int]string
 	if j.Selection != nil {
-		choices, labels = j.Selection.Choices, j.Selection.Labels
+		choices, labels, names = j.Selection.Choices, j.Selection.Labels, j.Selection.Editions
 	}
 	isMain := func(idx int) bool { return slices.Contains(j.Titles, idx) || slices.Contains(choices, idx) }
 	var main time.Duration
@@ -161,14 +194,21 @@ func groupTitles(j *jobs.Job) titleGroups {
 		}
 	}
 	for _, t := range j.Disc.Titles {
-		row := titleRow{Title: t, Chosen: slices.Contains(j.Titles, t.Index)}
+		row := titleRow{Title: t, Chosen: slices.Contains(j.Titles, t.Index), Edition: names[t.Index]}
+		if row.Chosen && j.Target != "" {
+			// Approved before (a backup short of room): the user's answer,
+			// even an empty one, over the suggestion.
+			row.Edition = j.Edition
+		}
 		if l, ok := labels[t.Index]; ok {
 			row.Label = &l
 		}
 		switch {
 		case isMain(t.Index):
+			row.CanEdit = true
 			g.Main = append(g.Main, row)
 		case float64(t.Duration) >= cutShare*float64(main):
+			row.CanEdit = true
 			g.Cuts = append(g.Cuts, row)
 		case t.Duration >= clipLength:
 			g.Extras = append(g.Extras, row)
@@ -179,7 +219,68 @@ func groupTitles(j *jobs.Job) titleGroups {
 	for _, rows := range [][]titleRow{g.Main, g.Cuts, g.Extras, g.Clips} {
 		slices.SortStableFunc(rows, func(a, b titleRow) int { return cmp.Compare(b.Duration, a.Duration) })
 	}
+	if len(choices) > 1 {
+		g.Choice = true
+		compareCuts(g.Main, m)
+	}
 	return g
+}
+
+// compareCuts fills in how the cuts, longest first, differ in length, and
+// which is nearest to the runtime of m. Nothing is said when two of them
+// are as near as each other.
+func compareCuts(cuts []titleRow, m *jobs.Movie) {
+	shortest := cuts[len(cuts)-1].Duration
+	for i := range cuts {
+		cuts[i].Longer = cuts[i].Duration - shortest
+	}
+	if m == nil || m.Runtime == 0 {
+		return
+	}
+	runtime := time.Duration(m.Runtime) * time.Minute
+	off := func(r titleRow) time.Duration { return (r.Duration - runtime).Abs() }
+	best := 0
+	for i := range cuts {
+		if off(cuts[i]) < off(cuts[best]) {
+			best = i
+		}
+	}
+	ties := 0
+	for _, c := range cuts {
+		if off(c) == off(cuts[best]) {
+			ties++
+		}
+	}
+	cuts[best].Nearest = ties == 1 && off(cuts[best]) <= nearRuntime
+}
+
+// setEditions fills the edition boxes as a refused approval, or a movie
+// search (cuts.js), sent them.
+func (g *titleGroups) setEditions(form url.Values) {
+	for _, rows := range [][]titleRow{g.Main, g.Cuts} {
+		for i := range rows {
+			if f := rows[i].EditionField(); form.Has(f) {
+				rows[i].Edition = form.Get(f)
+			}
+		}
+	}
+}
+
+// strayEdition finds a cut that isn't the picked one but whose edition box
+// was filled in or changed: the user meant that cut, or changed their mind.
+// Ripping the picked one without asking could be the wrong film.
+func strayEdition(j *jobs.Job, picked int, form url.Values) (int, bool) {
+	g := groupTitles(j, nil)
+	if !g.Choice {
+		return 0, false
+	}
+	for _, row := range g.Main {
+		v := strings.TrimSpace(form.Get(row.EditionField()))
+		if row.Index != picked && v != "" && v != row.Edition {
+			return row.Index, true
+		}
+	}
+	return 0, false
 }
 
 // langChoice is the review page's language panel (D34): the Settings page's
@@ -355,7 +456,7 @@ func postedTitles(form url.Values) []int {
 // none. A failed lookup is reported on the page, never as a page error.
 func (s *server) reviewFor(ctx context.Context, j *jobs.Job, pick int, q string, typed *jobs.Movie) (review, string) {
 	st, err := s.b.Settings(ctx)
-	rv := review{Groups: groupTitles(j), Decision: viewDecision(j.Selection), Langs: langChoiceFor(j, st.Languages)}
+	rv := review{Decision: viewDecision(j.Selection), Langs: langChoiceFor(j, st.Languages)}
 	rv.Offline = s.b.MovieSearch() == app.SearchDiscDB
 	rv.Langs.Unreadable = err != nil
 	if t, err := s.b.Target(ctx); err != nil {
@@ -385,13 +486,14 @@ func (s *server) reviewFor(ctx context.Context, j *jobs.Job, pick int, q string,
 			rv.Pick, rv.Movie = &pickView{Movie: *m, Poster: has}, m.TMDbID
 		}
 	}
-	// The part suggestion judges the movie the page will approve: one picked
-	// here (its title and runtime), or the job's.
+	// The part suggestion and the cuts' lengths are judged against the movie
+	// the page will approve: one picked here, or the job's.
 	movie := j.Movie
 	if rv.Pick != nil {
 		movie = &rv.Pick.Movie
 	}
 	rv.Part = partFormFor(j, movie)
+	rv.Groups = groupTitles(j, movie)
 	if q = strings.TrimSpace(q); q != "" {
 		rv.Search = &search{Query: q}
 		found, err := s.b.SearchMovies(ctx, q)

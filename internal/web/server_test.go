@@ -56,6 +56,7 @@ type fakeBackend struct {
 	searched      string
 	bundles       map[string]string // diagnostics bundle name → folder
 	discIndex     *discdb.Index
+	edition       string
 	part          *jobs.Part // the part the last approval gave
 	targets       []app.TargetOption
 	targetErr     error
@@ -136,11 +137,11 @@ func (f *fakeBackend) DiscInserted(_ context.Context, d string) (*jobs.Job, erro
 	f.scanned = d
 	return &jobs.Job{ID: 9}, nil
 }
-func (f *fakeBackend) Approve(_ context.Context, id int64, titles []int, m *jobs.Movie, l *settings.Languages, s jobs.Strategy, p *jobs.Part) error {
+func (f *fakeBackend) Approve(_ context.Context, id int64, a jobs.Approval) error {
 	if f.failNext != nil {
 		return f.failNext
 	}
-	f.approved, f.movie, f.discLangs, f.strategy, f.part = titles, m, l, s, p
+	f.approved, f.movie, f.discLangs, f.strategy, f.part, f.edition = a.Titles, a.Movie, a.Languages, a.Strategy, a.Part, a.Edition
 	return nil
 }
 func (f *fakeBackend) SetJobs(_ context.Context, set int64) ([]*jobs.Job, error) {
@@ -654,8 +655,8 @@ func TestJobPageForApproval(t *testing.T) {
 	for _, want := range []string{
 		`action="/jobs/1/approve"`, `<input type="hidden" name="tmdb_id" value="603">`,
 		"The Matrix (1999)", "Wrong movie? Search",
-		`<input type="checkbox" name="title" value="0" checked>`, // the suggestion is pre-ticked
-		`<input type="checkbox" name="title" value="1">`,         // the other one isn't
+		`<input type="radio" name="title" value="0" checked>`, // the suggestion is pre-ticked
+		`<input type="radio" name="title" value="1">`,         // the other one isn't
 		"1:58:00", "33.0 GiB", "00800.mpls", "4K", ">main<",
 		"Suggested because title 0 is the longest.",
 	} {
@@ -691,7 +692,7 @@ func TestJobPageShowsTheDecision(t *testing.T) {
 		"How Discern chose", "<li>TheDiscDB knows this disc: Alien (1979).</li>",
 		`>Main movie</span> Alien &lt;Director&#39;s Cut&gt;</span>`, // escaped: names come from TheDiscDB
 		">Deleted scene</span>",
-		`<input type="checkbox" name="title" value="0">`, `<input type="checkbox" name="title" value="1">`,
+		`<input type="radio" name="title" value="0">`, `<input type="radio" name="title" value="1">`,
 		`TheDiscDB says this disc is <strong>Alien (1979)</strong>. <a href="/jobs/1?tmdb=348">Use it</a>`,
 	} {
 		if !strings.Contains(body, want) {
@@ -702,7 +703,7 @@ func TestJobPageShowsTheDecision(t *testing.T) {
 		t.Error("the old note, or a pre-ticked cut")
 	}
 	b.failNext = jobs.ErrNoTitles
-	if _, body := do(t, srv, "POST", "/jobs/1/approve", url.Values{}, true, nil); !strings.Contains(body, "Choose a cut: tick one of the main titles TheDiscDB names.") {
+	if _, body := do(t, srv, "POST", "/jobs/1/approve", url.Values{}, true, nil); !strings.Contains(body, "Choose a cut: pick one of the titles at the top.") {
 		t.Error("approving no cut didn't say to choose one")
 	}
 
@@ -843,7 +844,7 @@ func TestARefusedApprovalKeepsTheForm(t *testing.T) {
 	_, body := do(t, srv, "POST", "/jobs/1/approve", url.Values{"title": {"1"}, "disc_langs": {"on"}, "disc_commentary": {"on"}}, true, nil)
 	for _, want := range []string{
 		"choose at least one audio language",
-		`<input type="checkbox" name="title" value="1" checked>`, `<input type="checkbox" name="title" value="0">`,
+		`<input type="radio" name="title" value="1" checked>`, `<input type="radio" name="title" value="0">`,
 		`id="disc-langs" checked`, `name="disc_commentary" value="on" checked`,
 	} {
 		if !strings.Contains(body, want) {
@@ -1791,5 +1792,95 @@ func TestSettingsNamesTheMovieSearch(t *testing.T) {
 	b.search = app.SearchDiscDB
 	if _, body := get(t, srv, "/settings"); !strings.Contains(body, "film list only") || !strings.Contains(body, "There are no posters") {
 		t.Error("the gaps without a search aren't explained")
+	}
+}
+
+// Two cuts are shown side by side, each with its own edition box; only the
+// chosen title's edition is approved, and a refused approval keeps what was
+// typed (decision D110).
+func TestPickingACut(t *testing.T) {
+	b := newBackend()
+	j := b.jobs[1]
+	j.Titles = []int{0}
+	j.Selection = &jobs.Selection{Titles: []int{0}, Choices: []int{0, 1}, Confidence: jobs.Low, Reason: "two",
+		Holds: []string{"title 1 could be another cut"}, Editions: map[int]string{0: "Director's Cut"}}
+	srv := newServer(t, b)
+	_, body := get(t, srv, "/jobs/1")
+	for _, want := range []string{
+		"<legend>Which cut?</legend>",
+		`<input type="radio" name="title" value="0" checked>`, `<input type="radio" name="title" value="1">`,
+		`<input name="edition_0" list="editions" maxlength="60" value="Director&#39;s Cut"`,
+		`<input name="edition_1" list="editions" maxlength="60" value=""`,
+		`<option value="Theatrical Cut">`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("job page is missing %q", want)
+		}
+	}
+	form := url.Values{"title": {"1"}, "tmdb_id": {"603"}, "edition_0": {"Director's Cut"}, "edition_1": {"My <Cut>"}}
+	if resp, _ := do(t, srv, "POST", "/jobs/1/approve", form, true, nil); resp.StatusCode != 303 {
+		t.Fatalf("approve: %d", resp.StatusCode)
+	}
+	if !slices.Equal(b.approved, []int{1}) || b.edition != "My <Cut>" {
+		t.Errorf("approved %v as %q", b.approved, b.edition)
+	}
+	b.failNext = errors.New("refused")
+	_, body = do(t, srv, "POST", "/jobs/1/approve", form, true, nil)
+	for _, want := range []string{`name="title" value="1" checked>`, `value="My &lt;Cut&gt;"`, `value="Director&#39;s Cut"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the refused approval lost %q", want)
+		}
+	}
+}
+
+// An edition typed for a cut that isn't the picked one is refused, not
+// dropped: the user may have meant that cut.
+func TestAnEditionOnTheOtherCutIsRefused(t *testing.T) {
+	b := newBackend()
+	b.jobs[1].Titles = []int{0}
+	b.jobs[1].Selection = &jobs.Selection{Titles: []int{0}, Choices: []int{0, 1}, Confidence: jobs.Low, Editions: map[int]string{0: "Director's Cut"}}
+	srv := newServer(t, b)
+	for _, c := range []struct {
+		picked, other string // the title picked, and the other one's box
+		ok            bool
+	}{
+		{"0", "Theatrical Cut", false},
+		{"0", " ", true},
+		{"1", "Final Cut", false},
+		{"1", "Director's Cut", true}, // the suggestion, left alone
+		{"1", "", true},
+	} {
+		b.approved = nil
+		box := map[string]string{"0": "edition_1", "1": "edition_0"}[c.picked]
+		resp, body := do(t, srv, "POST", "/jobs/1/approve", url.Values{"title": {c.picked}, "tmdb_id": {"603"}, box: {c.other}}, true, nil)
+		if (resp.StatusCode == 303) != c.ok || (b.approved != nil) != c.ok {
+			t.Errorf("title %s with %q on the other: %d, approved %v", c.picked, c.other, resp.StatusCode, b.approved)
+		}
+		if !c.ok && (!strings.Contains(body, "but title "+c.picked+" is picked") || !strings.Contains(body, `value="`+c.other+`"`)) {
+			t.Errorf("title %s with %q on the other: the page doesn't say so, or lost it", c.picked, c.other)
+		}
+	}
+}
+
+// Changing the movie keeps the picked cut and its edition, which cuts.js
+// adds to the search's address. Another website can't pick a title.
+func TestAMovieSearchKeepsTheCut(t *testing.T) {
+	b := newBackend()
+	b.jobs[1].Titles = []int{0}
+	b.jobs[1].Selection = &jobs.Selection{Titles: []int{0}, Choices: []int{0, 1}, Confidence: jobs.Low}
+	srv := newServer(t, b)
+	picked, typed := `name="title" value="1" checked>`, `name="edition_1" list="editions" maxlength="60" value="Theatrical Cut"`
+	for _, q := range []string{"q=matrix", "tmdb=603"} {
+		_, body := get(t, srv, "/jobs/1?"+q+"&title=1&edition_1=Theatrical+Cut")
+		if !strings.Contains(body, picked) || !strings.Contains(body, typed) {
+			t.Errorf("%s lost the picked cut or its edition", q)
+		}
+	}
+	_, body := do(t, srv, "GET", "/jobs/1?title=1&edition_1=Theatrical+Cut", nil, true, map[string]string{"Sec-Fetch-Site": "cross-site"})
+	if strings.Contains(body, picked) || strings.Contains(body, typed) {
+		t.Error("a link on another website picked a title")
+	}
+	if resp, js := get(t, srv, "/static/cuts.js"); resp.StatusCode != 200 || !strings.Contains(body, `<script src="/static/cuts.js" defer></script>`) || !strings.Contains(js, "edition_") {
+		t.Errorf("/static/cuts.js: %d, or the page doesn't load it", resp.StatusCode)
 	}
 }

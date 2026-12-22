@@ -304,3 +304,114 @@ func TestLibraryTypedMovieWithoutAnID(t *testing.T) {
 		t.Errorf("Has after the import = %q, %v", has, err)
 	}
 }
+
+// An edition goes where each media server reads it (decision D112).
+func TestLibraryNamesWithAnEdition(t *testing.T) {
+	alien := jobs.Movie{TMDbID: 348, Title: "Alien", Year: 1979}
+	for _, c := range []struct {
+		naming       settings.Naming
+		movie        jobs.Movie
+		folder, file string
+	}{
+		{"", alien, "Alien (1979) {tmdb-348} {edition-Director's Cut}", "Alien (1979) {tmdb-348} {edition-Director's Cut}"},
+		{settings.NamingJellyfin, alien, "Alien (1979) [tmdbid-348]", "Alien (1979) [tmdbid-348] - Director's Cut"},
+		{"", jobs.Movie{Title: "Alien"}, "Alien {edition-Director's Cut}", "Alien {edition-Director's Cut}"},
+		{settings.NamingJellyfin, jobs.Movie{Title: "CON"}, "_CON", "_CON - Director's Cut"},
+	} {
+		folder, file, err := LibraryNames(c.naming, c.movie, "Director's Cut")
+		if err != nil || folder != c.folder || file != c.file {
+			t.Errorf("%q, %+v: %q / %q, %v", c.naming, c.movie, folder, file, err)
+		}
+	}
+	for _, naming := range []settings.Naming{settings.NamingPlex, settings.NamingJellyfin} {
+		folder, file, err := LibraryNames(naming, jobs.Movie{TMDbID: 1, Title: strings.Repeat("é", 300), Year: 2001}, strings.Repeat("é", 60))
+		if err != nil || len(file+".mkv") > maxName || !utf8.ValidString(file) || !strings.HasPrefix(file, folder) || !strings.Contains(file, strings.Repeat("é", 60)) {
+			t.Errorf("%s: %q / %q, %v", naming, folder, file, err)
+		}
+		if _, _, err := LibraryNames(naming, alien, "../../Cut"); err == nil {
+			t.Errorf("%s: an edition with a path in it was used", naming)
+		}
+	}
+}
+
+// A cut is moved in under its edition, a second run finds it done, and the
+// library then has the film, whichever cut is asked about (D107, D113).
+func TestLibraryImportWithAnEdition(t *testing.T) {
+	ctx := context.Background()
+	for _, id := range []int{348, 0} {
+		for _, naming := range []settings.Naming{settings.NamingPlex, settings.NamingJellyfin} {
+			l, j, staging := libraryJob(t)
+			l.Naming = func(context.Context) (settings.Naming, error) { return naming, nil }
+			j.Edition, j.Movie.TMDbID = "Director's Cut", id
+			for range 2 {
+				if err := l.Import(ctx, j, staging); err != nil {
+					t.Fatal(err)
+				}
+			}
+			folder, file, _ := LibraryNames(naming, *j.Movie, j.Edition)
+			if _, err := os.Stat(filepath.Join(l.Dir, folder, file+".mkv")); err != nil {
+				t.Errorf("%s: %v", naming, err)
+			}
+			if has, err := l.Has(ctx, *j.Movie); has != folder || err != nil {
+				t.Errorf("%s, id %d: has %q, %v", naming, id, has, err)
+			}
+			// The same film found with its id later is still the same film.
+			if has, _ := l.Has(ctx, jobs.Movie{TMDbID: 348, Title: "Alien", Year: 1979}); has != folder {
+				t.Errorf("%s, id %d: asked with the id, has %q", naming, id, has)
+			}
+		}
+	}
+}
+
+// A title too long for a file name is cut shorter to make room for an
+// edition or an id, and the library still has the film (D107, D113).
+func TestLibraryHasALongTitleWithAnEdition(t *testing.T) {
+	ctx := context.Background()
+	long := strings.Repeat("長い映画の題名", 12) // 252 bytes
+	for _, naming := range []settings.Naming{settings.NamingPlex, settings.NamingJellyfin} {
+		for _, id := range []int{0, 5} {
+			for _, edition := range []string{"", "Director's Cut"} {
+				l, j, staging := libraryJob(t)
+				l.Naming = func(context.Context) (settings.Naming, error) { return naming, nil }
+				j.Movie, j.Edition = &jobs.Movie{TMDbID: id, Title: long, Year: 1979}, edition
+				if err := l.Import(ctx, j, staging); err != nil {
+					t.Fatal(err)
+				}
+				for _, asked := range []int{0, 5} {
+					if has, err := l.Has(ctx, jobs.Movie{TMDbID: asked, Title: long, Year: 1979}); has == "" || err != nil {
+						t.Errorf("%s, id %d, edition %q: asked with id %d, has %q, %v", naming, id, edition, asked, has, err)
+					}
+				}
+				for _, other := range []jobs.Movie{{Title: long, Year: 1980}, {Title: "長い" + long, Year: 1979}} {
+					if has, _ := l.Has(ctx, other); has != "" {
+						t.Errorf("%s: %q (%d) was found as %q", naming, other.Title, other.Year, has)
+					}
+				}
+			}
+		}
+	}
+}
+
+// Two films can share a title and a year: a folder with another film's id
+// isn't this one, wherever the edition stands in its name.
+func TestLibraryHasIgnoresAnotherFilmsID(t *testing.T) {
+	ctx := context.Background()
+	for folder, want := range map[string]bool{
+		"Pinocchio (2022) {edition-Extended Cut} {tmdb-111}":  false,
+		"Pinocchio (2022) {edition-Extended Cut} [tmdbid-11]": false,
+		"Pinocchio (2022) {edition-Extended Cut} {tmdb-222}":  true,
+		"Pinocchio (2022) {edition-Extended Cut}":             true,
+	} {
+		l, _, _ := libraryJob(t)
+		dir := filepath.Join(l.Dir, folder)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "film.mkv"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if has, err := l.Has(ctx, jobs.Movie{TMDbID: 222, Title: "Pinocchio", Year: 2022}); (has != "") != want || err != nil {
+			t.Errorf("%s: has %q, %v", folder, has, err)
+		}
+	}
+}

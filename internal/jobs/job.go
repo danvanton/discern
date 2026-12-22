@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/danvanton/discern/internal/lang"
@@ -37,6 +38,11 @@ type Job struct {
 	// Target is where the job imports, taken when it is approved or when
 	// auto-import decides to rip it (decision D104); "" before then.
 	Target Target
+	// Edition is which cut the chosen title is ("Director's Cut"), for the
+	// import to file it under; "" when nobody named one. The user confirms
+	// or types it on approval; auto-import takes the selector's
+	// (decisions D109, D110).
+	Edition string
 
 	// Why the job is waiting in NeedsYou, or why it failed, in one sentence
 	// for the UI.
@@ -65,6 +71,22 @@ type Movie struct {
 	// (TMDb's), or 0 when unknown. A main title well under it suggests the
 	// disc holds one part of the film (decision D75).
 	Runtime int `json:"runtime,omitempty"`
+}
+
+// MaxEdition is the longest edition name accepted, in characters.
+const MaxEdition = 60
+
+// CheckEdition reports whether s can be an edition's name (decision D110).
+// It ends up in a file name, as Plex's {edition-...} for one, so the
+// characters that would break the tag or the path are refused, not dropped.
+func CheckEdition(s string) error {
+	if utf8.RuneCountInString(s) > MaxEdition {
+		return fmt.Errorf("the edition is over %d characters", MaxEdition)
+	}
+	if !utf8.ValidString(s) || strings.ContainsFunc(s, unicode.IsControl) || strings.ContainsAny(s, `{}[]<>:"/\|?*`) {
+		return errors.New("the edition can't hold any of { } [ ] < > : \" / \\ | ? *")
+	}
+	return nil
 }
 
 // Limits on a movie typed in by hand (decision D106).
@@ -146,11 +168,15 @@ type Event struct {
 type Selection struct {
 	// Titles are the titles to pre-tick; none when the user must choose.
 	Titles []int `json:"titles"`
-	// Choices are titles the user must choose between, none of them
-	// pre-ticked: the cuts TheDiscDB names when it lists two main titles
-	// (decision D41, D49).
-	Choices    []int      `json:"choices,omitempty"`
-	Confidence Confidence `json:"confidence"`
+	// Choices are the titles the user must choose one of: the cuts
+	// TheDiscDB names when it lists two or more main titles, none of them
+	// pre-ticked (decisions D41, D49), or the pick, pre-ticked, with the
+	// titles that could be another cut of it (decision D108).
+	Choices []int `json:"choices,omitempty"`
+	// Editions are the cuts' names as far as the evidence gives them, by
+	// title number: suggestions for the user to confirm (decision D109).
+	Editions   map[int]string `json:"editions,omitempty"`
+	Confidence Confidence     `json:"confidence"`
 	// Reason sums the decision up in one sentence: the first hold, or else
 	// the first reason. It becomes the job's note.
 	Reason string `json:"reason"`

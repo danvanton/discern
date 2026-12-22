@@ -68,7 +68,7 @@ func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func TestImportAddsTheMovieUnmonitoredAndImports(t *testing.T) {
 	s := newSetup(t)
-	if err := s.imp.Import(ctx, s.job, s.staging); err != nil {
+	if _, err := s.imp.Import(ctx, s.job, s.staging); err != nil {
 		t.Fatal(err)
 	}
 
@@ -114,7 +114,7 @@ func TestImportAddsTheMovieUnmonitoredAndImports(t *testing.T) {
 func TestImportUsesAMovieAlreadyInTheLibrary(t *testing.T) {
 	s := newSetup(t)
 	s.fake.AddLibraryMovie(603, "The Matrix", 1999, false)
-	if err := s.imp.Import(ctx, s.job, s.staging); err != nil {
+	if _, err := s.imp.Import(ctx, s.job, s.staging); err != nil {
 		t.Fatal(err)
 	}
 	if len(s.fake.Added()) != 0 {
@@ -127,7 +127,7 @@ func TestImportUsesAMovieAlreadyInTheLibrary(t *testing.T) {
 func TestImportRefusesToReplaceAFile(t *testing.T) {
 	s := newSetup(t)
 	s.fake.AddLibraryMovie(603, "The Matrix", 1999, true)
-	err := s.imp.Import(ctx, s.job, s.staging)
+	_, err := s.imp.Import(ctx, s.job, s.staging)
 	if err == nil || !strings.Contains(err.Error(), "already has a file") {
 		t.Fatalf("err = %v, want a refusal", err)
 	}
@@ -157,10 +157,10 @@ func TestHasFile(t *testing.T) {
 // the engine runs Import again. It must see the work is done.
 func TestImportAgainAfterItHappenedIsANoOp(t *testing.T) {
 	s := newSetup(t)
-	if err := s.imp.Import(ctx, s.job, s.staging); err != nil {
+	if _, err := s.imp.Import(ctx, s.job, s.staging); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.imp.Import(ctx, s.job, s.staging); err != nil {
+	if _, err := s.imp.Import(ctx, s.job, s.staging); err != nil {
 		t.Fatalf("second Import: %v", err)
 	}
 	if len(s.fake.Imports()) != 1 {
@@ -197,7 +197,7 @@ func TestImportRefusals(t *testing.T) {
 			if c.dir != nil {
 				dir = c.dir(s)
 			}
-			err := s.imp.Import(ctx, s.job, dir)
+			_, err := s.imp.Import(ctx, s.job, dir)
 			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 				t.Fatalf("err = %v, want one containing %q", err, c.wantErr)
 			}
@@ -228,7 +228,7 @@ func TestImportFailuresOnRadarrsSide(t *testing.T) {
 			s := newSetup(t)
 			s.fake.SetBehaviour(c.b)
 			s.imp.cfg.CommandTimeout = 300 * time.Millisecond
-			err := s.imp.Import(ctx, s.job, s.staging)
+			_, err := s.imp.Import(ctx, s.job, s.staging)
 			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 				t.Fatalf("err = %v, want one containing %q", err, c.wantErr)
 			}
@@ -243,7 +243,7 @@ func TestWrongAPIKeyIsAClearError(t *testing.T) {
 	s := newSetup(t)
 	client, _ := radarr.New(s.url, "wrong")
 	imp, _ := NewRadarr(client, s.imp.cfg)
-	err := imp.Import(ctx, s.job, s.staging)
+	_, err := imp.Import(ctx, s.job, s.staging)
 	var apiErr *radarr.APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != 401 {
 		t.Fatalf("err = %v, want a 401 APIError", err)
@@ -339,7 +339,7 @@ func TestMissingRipWithAnOlderLibraryFileIsAnError(t *testing.T) {
 	s := newSetup(t)
 	s.fake.AddLibraryMovie(603, "The Matrix", 1999, true) // dateAdded 2020
 	os.Remove(s.stagedFile())
-	err := s.imp.Import(ctx, s.job, s.staging)
+	_, err := s.imp.Import(ctx, s.job, s.staging)
 	if err == nil || !strings.Contains(err.Error(), "older than this job") {
 		t.Fatalf("err = %v, want the rip reported missing", err)
 	}
@@ -349,7 +349,7 @@ func TestMissingRipWithAnOlderLibraryFileIsAnError(t *testing.T) {
 func TestFailedScanAddsNothing(t *testing.T) {
 	s := newSetup(t)
 	s.fake.SetBehaviour(radarrtest.Behaviour{EmptyScan: true})
-	if err := s.imp.Import(ctx, s.job, s.staging); err == nil {
+	if _, err := s.imp.Import(ctx, s.job, s.staging); err == nil {
 		t.Fatal("import succeeded with an empty scan")
 	}
 	if len(s.fake.Added()) != 0 {
@@ -363,7 +363,7 @@ func TestRetryJoinsTheRunningImport(t *testing.T) {
 	s := newSetup(t)
 	s.fake.AddLibraryMovie(603, "The Matrix", 1999, false)
 	s.fake.RunningImport("/data/staging/42/The Matrix_t00.mkv", 1)
-	if err := s.imp.Import(ctx, s.job, s.staging); err != nil {
+	if _, err := s.imp.Import(ctx, s.job, s.staging); err != nil {
 		t.Fatal(err)
 	}
 	if len(s.fake.Imports()) != 0 {
@@ -385,7 +385,7 @@ func TestRetryJoinsTheRunningImportWithoutReadingLanguages(t *testing.T) {
 		read++
 		return nil, errors.New("the file is gone")
 	}
-	if err := s.imp.Import(ctx, s.job, s.staging); err != nil || read != 0 {
+	if _, err := s.imp.Import(ctx, s.job, s.staging); err != nil || read != 0 {
 		t.Errorf("err = %v after %d language reads; want the running import joined and no read", err, read)
 	}
 }
@@ -417,18 +417,18 @@ func TestIdentifyLabelsThatSayNothing(t *testing.T) {
 func TestRetryAfterAWronglyFiledImportChecksAgain(t *testing.T) {
 	s := newSetup(t)
 	s.fake.SetBehaviour(radarrtest.Behaviour{WrongQuality: true})
-	err := s.imp.Import(ctx, s.job, s.staging)
+	_, err := s.imp.Import(ctx, s.job, s.staging)
 	if err == nil || !strings.Contains(err.Error(), "set the quality under Manage Files") {
 		t.Fatalf("first Import: err = %v, want a wrong-quality error that says how to fix it", err)
 	}
 
 	s.fake.SetFileQuality(s.job.Movie.TMDbID, "Unknown")
-	if err := s.imp.Import(ctx, s.job, s.staging); err == nil || !strings.Contains(err.Error(), "quality Unknown") {
+	if _, err := s.imp.Import(ctx, s.job, s.staging); err == nil || !strings.Contains(err.Error(), "quality Unknown") {
 		t.Fatalf("retry with the quality Unknown: err = %v, want an error", err)
 	}
 
 	s.fake.SetFileQuality(s.job.Movie.TMDbID, "Bluray-2160p")
-	if err := s.imp.Import(ctx, s.job, s.staging); err != nil {
+	if _, err := s.imp.Import(ctx, s.job, s.staging); err != nil {
 		t.Fatalf("retry after the user set a quality in Radarr: %v", err)
 	}
 	if n := len(s.fake.Imports()); n != 1 {
@@ -559,7 +559,7 @@ func TestImportSendsTheFilesAudioLanguages(t *testing.T) {
 		// page, but Discern can name it. nob and nor are both Norwegian.
 		return []string{"eng", "ger", "tha", "ben", "nob", "nor"}, nil
 	}
-	if err := s.imp.Import(ctx, s.job, s.staging); err != nil {
+	if _, err := s.imp.Import(ctx, s.job, s.staging); err != nil {
 		t.Fatal(err)
 	}
 	file := s.fake.Imports()[0]["files"].([]any)[0].(map[string]any)
@@ -582,7 +582,7 @@ func TestImportSendsTheFilesAudioLanguages(t *testing.T) {
 func TestImportFailsWhenTheLanguagesCantBeRead(t *testing.T) {
 	s := newSetup(t)
 	s.imp.AudioLanguages = func(context.Context, string) ([]string, error) { return nil, errors.New("mkvmerge couldn't read it") }
-	err := s.imp.Import(ctx, s.job, s.staging)
+	_, err := s.imp.Import(ctx, s.job, s.staging)
 	if err == nil || len(s.fake.Imports()) != 0 || len(s.fake.Added()) != 0 {
 		t.Errorf("err = %v with %d imports and %d movies added; want an error and nothing sent or added",
 			err, len(s.fake.Imports()), len(s.fake.Added()))
@@ -597,4 +597,109 @@ func identifyJob(ctx context.Context, r *Radarr, j *jobs.Job) (*jobs.Movie, erro
 		return nil, err
 	}
 	return &jobs.Movie{TMDbID: f.TMDbID, Title: f.Title, Year: f.Year, Runtime: f.Runtime}, nil
+}
+
+// The edition goes onto the file Radarr filed, and Radarr renames that file
+// (decision D111). The rest of the file's record stays as it was.
+func TestImportSetsTheEdition(t *testing.T) {
+	s := newSetup(t)
+	s.job.Edition = "Director's Cut"
+	note, err := s.imp.Import(ctx, s.job, s.staging)
+	if err != nil || note != "" {
+		t.Fatalf("note %q, err %v", note, err)
+	}
+	f := s.fake.File(603)
+	quality, _ := f["quality"].(map[string]any)
+	name, _ := quality["quality"].(map[string]any)
+	if f["edition"] != "Director's Cut" || name["name"] != "Remux-2160p" || f["languages"] == nil {
+		t.Errorf("the file's record is %v", f)
+	}
+	want := "The Matrix (1999) {edition-DIRECTOR'S CUT}.mkv" // in Radarr's own capitals
+	if f["relativePath"] != want || !exists(filepath.Join(s.fake.Library, want)) {
+		t.Errorf("the file is named %v", f["relativePath"])
+	}
+	if n := len(s.fake.Renames()); n != 1 {
+		t.Errorf("%d renames", n)
+	}
+}
+
+// Without an edition, Radarr's record and name are left alone.
+func TestImportWithoutAnEditionRenamesNothing(t *testing.T) {
+	s := newSetup(t)
+	if note, err := s.imp.Import(ctx, s.job, s.staging); err != nil || note != "" {
+		t.Fatalf("note %q, err %v", note, err)
+	}
+	if f := s.fake.File(603); len(s.fake.Renames()) != 0 || f["relativePath"] != "The Matrix_t00.mkv" {
+		t.Errorf("file %v, renames %v", f, s.fake.Renames())
+	}
+}
+
+// Radarr's naming can leave editions out: the import is done, and the note
+// says what to change.
+func TestImportSaysWhenTheNameLacksTheEdition(t *testing.T) {
+	s := newSetup(t)
+	s.job.Edition = "Final Cut"
+	s.fake.SetBehaviour(radarrtest.Behaviour{NoEditions: true})
+	note, err := s.imp.Import(ctx, s.job, s.staging)
+	if err != nil || !strings.Contains(note, `"Final Cut"`) || !strings.Contains(note, "{Edition Tags}") {
+		t.Errorf("note %q, err %v", note, err)
+	}
+}
+
+// A failure after the import is an error that says where the film is, and
+// Retry finishes the job without importing again.
+func TestARetrySetsTheEdition(t *testing.T) {
+	for name, b := range map[string]radarrtest.Behaviour{"edit": {FailEdit: true}, "rename": {FailRename: true}} {
+		s := newSetup(t)
+		s.job.Edition = "Final Cut"
+		s.fake.SetBehaviour(b)
+		if _, err := s.imp.Import(ctx, s.job, s.staging); err == nil || !strings.Contains(err.Error(), "The Matrix (1999) is in Radarr, but its edition") {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+		s.fake.SetBehaviour(radarrtest.Behaviour{})
+		if note, err := s.imp.Import(ctx, s.job, s.staging); err != nil || note != "" {
+			t.Fatalf("%s, retried: note %q, err %v", name, note, err)
+		}
+		if f := s.fake.File(603); f["edition"] != "Final Cut" || !strings.Contains(f["relativePath"].(string), "{edition-FINAL CUT}") {
+			t.Errorf("%s, retried: file %v", name, f)
+		}
+		if n := len(s.fake.Imports()); n != 1 {
+			t.Errorf("%s: imported %d times", name, n)
+		}
+	}
+}
+
+// The edition's words in the film's own title aren't an edition tag: Plex
+// shows nothing, so the note is still due.
+func TestATitleWithTheEditionsWordsIsNotATag(t *testing.T) {
+	s := newSetup(t)
+	s.job.Edition = "Matrix"
+	s.fake.SetBehaviour(radarrtest.Behaviour{NoEditions: true})
+	note, err := s.imp.Import(ctx, s.job, s.staging)
+	if err != nil || !strings.Contains(note, "no {edition-...} tag") {
+		t.Errorf("note %q, err %v", note, err)
+	}
+}
+
+// After the import, an edition someone chose in Radarr stays; Radarr's own
+// short reading of the file's name, or none, gives way to the job's.
+func TestARetryKeepsAnEditionSetInRadarr(t *testing.T) {
+	for has, kept := range map[string]bool{"Final Cut": true, "Extended": false, "": false} {
+		s := newSetup(t)
+		s.job.Edition = "Extended Edition"
+		s.fake.SetBehaviour(radarrtest.Behaviour{FailEdit: true})
+		if _, err := s.imp.Import(ctx, s.job, s.staging); err == nil {
+			t.Fatal("the edit didn't fail")
+		}
+		s.fake.SetBehaviour(radarrtest.Behaviour{})
+		s.fake.SetFileEdition(603, has)
+		note, err := s.imp.Import(ctx, s.job, s.staging)
+		want := "Extended Edition"
+		if kept {
+			want = has
+		}
+		if err != nil || s.fake.File(603)["edition"] != want || (note != "") != kept || (len(s.fake.Renames()) == 0) != kept {
+			t.Errorf("%q: now %v, note %q, %d renames, err %v", has, s.fake.File(603)["edition"], note, len(s.fake.Renames()), err)
+		}
+	}
 }

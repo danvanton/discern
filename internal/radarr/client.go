@@ -140,6 +140,8 @@ func (m *Movie) PosterURL() string {
 
 // MovieFile is the movie's file, once it has one.
 type MovieFile struct {
+	ID           int       `json:"id"`
+	Edition      string    `json:"edition"`
 	RelativePath string    `json:"relativePath"`
 	Quality      Quality   `json:"quality"`
 	DateAdded    time.Time `json:"dateAdded"`
@@ -379,6 +381,41 @@ func (c *Client) StartManualImport(ctx context.Context, files []map[string]any) 
 	}
 	if out.ID == 0 {
 		return nil, errors.New("radarr queued the import but returned no command id, so it can't be followed")
+	}
+	return &out, nil
+}
+
+// SetEdition records edition on a movie file. Radarr's update replaces the
+// file's quality, languages and flags with whatever the request holds, or
+// with nothing, so its whole record goes back with only the edition changed.
+func (c *Client) SetEdition(ctx context.Context, fileID int, edition string) error {
+	path := "/moviefile/" + strconv.Itoa(fileID)
+	var file map[string]json.RawMessage
+	if err := c.do(ctx, http.MethodGet, path, nil, nil, &file); err != nil {
+		return err
+	}
+	if string(file["id"]) != strconv.Itoa(fileID) {
+		return fmt.Errorf("radarr returned no movie file for id %d", fileID)
+	}
+	value, err := json.Marshal(edition)
+	if err != nil {
+		return err
+	}
+	file["edition"] = value
+	return c.do(ctx, http.MethodPut, path, nil, file, nil)
+}
+
+// StartRename queues a rename of one movie file to what Radarr's own naming
+// settings give. Radarr reports the command completed even when it couldn't
+// rename the file, so the caller looks at the name afterwards.
+func (c *Client) StartRename(ctx context.Context, movieID, fileID int) (*Command, error) {
+	body := map[string]any{"name": "RenameFiles", "movieId": movieID, "files": []int{fileID}}
+	var out Command
+	if err := c.do(ctx, http.MethodPost, "/command", nil, body, &out); err != nil {
+		return nil, err
+	}
+	if out.ID == 0 {
+		return nil, errors.New("radarr queued the rename but returned no command id, so it can't be followed")
 	}
 	return &out, nil
 }

@@ -178,12 +178,12 @@ func TestImportUsesTheJobsTarget(t *testing.T) {
 		want   string
 	}{{"", "no import target"}, {jobs.TargetRadarr, "Radarr, which isn't set up"}} {
 		j.Target = c.target
-		if err := s.Import(ctx, j, staging); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := s.Import(ctx, j, staging); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("target %q: %v", c.target, err)
 		}
 	}
 	j.Target = jobs.TargetLibrary
-	if err := s.Import(ctx, j, staging); err != nil {
+	if _, err := s.Import(ctx, j, staging); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(lib, "Alien (1979) {tmdb-348}", "Alien (1979) {tmdb-348}.mkv")); err != nil {

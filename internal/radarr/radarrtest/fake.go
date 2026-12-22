@@ -8,6 +8,7 @@ package radarrtest
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,6 +40,7 @@ type Server struct {
 	commands   map[int]*command
 	added      []map[string]any
 	imports    []map[string]any
+	renames    []map[string]any
 	badKeys    int
 	lookups    int
 	errs       []error
@@ -52,6 +54,9 @@ type Behaviour struct {
 	NeverFinish  bool // the command stays "started"
 	EmptyScan    bool // the Manual Import scan finds nothing
 	WrongQuality bool // file the movie with another quality
+	NoEditions   bool // the naming settings leave editions out of file names
+	FailEdit     bool // changing a movie file's record fails
+	FailRename   bool // the rename command ends "failed"
 }
 
 // SetBehaviour sets the failure mode. It takes the fake's lock, so it is safe
@@ -80,6 +85,8 @@ func New(apiKey, local, remote, library string) *Server {
 	mux.HandleFunc("GET /api/v3/movie", s.listMovies)
 	mux.HandleFunc("GET /api/v3/movie/{id}", s.getMovie)
 	mux.HandleFunc("POST /api/v3/movie", s.addMovie)
+	mux.HandleFunc("GET /api/v3/moviefile/{id}", s.getFile)
+	mux.HandleFunc("PUT /api/v3/moviefile/{id}", s.putFile)
 	mux.HandleFunc("GET /api/v3/movie/lookup", s.doLookup)
 	mux.HandleFunc("GET /api/v3/movie/lookup/tmdb", s.lookupTMDb)
 	mux.HandleFunc("GET /api/v3/language", func(w http.ResponseWriter, _ *http.Request) {
@@ -176,8 +183,8 @@ func (s *Server) AddLibraryMovie(tmdbID int, title string, year int, hasFile boo
 	defer s.mu.Unlock()
 	m := map[string]any{"id": s.nextID, "tmdbId": tmdbID, "title": title, "year": year, "hasFile": hasFile}
 	if hasFile {
-		m["movieFile"] = map[string]any{"relativePath": title + ".mkv", "dateAdded": "2020-01-01T00:00:00Z",
-			"quality": qualityModel("Remux-1080p")}
+		m["movieFile"] = map[string]any{"id": fileID(s.nextID), "relativePath": title + ".mkv", "dateAdded": "2020-01-01T00:00:00Z",
+			"quality": qualityModel("Remux-1080p"), "edition": "", "indexerFlags": 0}
 	}
 	s.nextID++
 	s.movies = append(s.movies, m)
@@ -229,7 +236,40 @@ func (s *Server) Added() []map[string]any {
 	return slices.Clone(s.added)
 }
 
-// Imports returns the bodies of POST /command, in order.
+// File returns the movie's file record, or nil.
+func (s *Server) File(tmdbID int) map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.movies {
+		if f, ok := m["movieFile"].(map[string]any); ok && asInt(m["tmdbId"]) == tmdbID {
+			return maps.Clone(f)
+		}
+	}
+	return nil
+}
+
+// SetFileEdition changes the edition of the movie's file, as a user can under
+// Manage Files.
+func (s *Server) SetFileEdition(tmdbID int, edition string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.movies {
+		if f, ok := m["movieFile"].(map[string]any); ok && asInt(m["tmdbId"]) == tmdbID {
+			f = maps.Clone(f)
+			f["edition"] = edition
+			m["movieFile"] = f
+		}
+	}
+}
+
+// Renames returns the bodies of the rename commands, in order.
+func (s *Server) Renames() []map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.renames)
+}
+
+// Imports returns the bodies of the Manual Import commands, in order.
 func (s *Server) Imports() []map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -277,6 +317,59 @@ func (s *Server) getMovie(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	http.NotFound(w, r)
+}
+
+// fileID is the id of movie id's file: another number than the movie's, so
+// mixing the two up shows.
+func fileID(movie int) int { return 1000 + movie }
+
+// movieOfFile returns the movie whose file has this id, or nil.
+func (s *Server) movieOfFile(id int) map[string]any {
+	for _, m := range s.movies {
+		if f, ok := m["movieFile"].(map[string]any); ok && asInt(f["id"]) == id {
+			return m
+		}
+	}
+	return nil
+}
+
+func (s *Server) getFile(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, _ := strconv.Atoi(r.PathValue("id"))
+	m := s.movieOfFile(id)
+	if m == nil {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSON(w, m["movieFile"])
+}
+
+// putFile does what Radarr's MovieFileController.SetMovieFile does (read
+// at v6.4.4.10685): quality, languages, edition and flags become the
+// request's, null when it leaves them out; missing flags are an error there.
+func (s *Server) putFile(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	json.NewDecoder(r.Body).Decode(&body)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, _ := strconv.Atoi(r.PathValue("id"))
+	m := s.movieOfFile(id)
+	if m == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if s.b.FailEdit || body["indexerFlags"] == nil {
+		http.Error(w, `{"message":"Nullable object must have a value."}`, http.StatusInternalServerError)
+		return
+	}
+	f := maps.Clone(m["movieFile"].(map[string]any))
+	for _, k := range []string{"quality", "languages", "edition", "indexerFlags"} {
+		f[k] = body[k]
+	}
+	m["movieFile"] = f
+	w.WriteHeader(http.StatusAccepted)
+	writeJSON(w, f)
 }
 
 func (s *Server) addMovie(w http.ResponseWriter, r *http.Request) {
@@ -364,8 +457,12 @@ func (s *Server) startCommand(w http.ResponseWriter, r *http.Request) {
 	json.NewDecoder(r.Body).Decode(&body)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.imports = append(s.imports, body)
-	id := 100 + len(s.imports)
+	if body["name"] == "RenameFiles" {
+		s.renames = append(s.renames, body)
+	} else {
+		s.imports = append(s.imports, body)
+	}
+	id := 100 + len(s.imports) + len(s.renames)
 	s.commands[id] = &command{status: "queued", body: body}
 	writeJSON(w, map[string]any{"id": id, "name": body["name"], "status": "queued"})
 }
@@ -383,17 +480,50 @@ func (s *Server) getCommand(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s.b.NeverFinish || c.polls < 2:
 		c.status = "started"
-	case s.b.FailImport:
+	case c.body["name"] == "RenameFiles" && s.b.FailRename:
+		c.status = "failed"
+	case c.body["name"] != "RenameFiles" && s.b.FailImport:
 		c.status = "failed"
 	case c.status != "completed":
 		c.status = "completed"
-		s.runImport(c.body)
+		if c.body["name"] == "RenameFiles" {
+			s.runRename(c.body)
+		} else {
+			s.runImport(c.body)
+		}
 	}
 	resp := map[string]any{"id": id, "name": c.body["name"], "status": c.status}
 	if c.status == "failed" {
 		resp["message"] = "Import failed, path does not exist or is not accessible by Radarr"
 	}
 	writeJSON(w, resp)
+}
+
+// runRename does what Radarr's RenameFiles does: give the movie's file the
+// name its naming settings make, with the edition in Plex's form and in
+// Radarr's own capitals.
+func (s *Server) runRename(body map[string]any) {
+	ids, _ := body["files"].([]any)
+	for _, id := range ids {
+		m := s.movieOfFile(asInt(id))
+		if m == nil || asInt(m["id"]) != asInt(body["movieId"]) {
+			s.errs = append(s.errs, fmt.Errorf("rename of file %v: movie %v has no such file", id, body["movieId"]))
+			continue
+		}
+		f := maps.Clone(m["movieFile"].(map[string]any))
+		name := fmt.Sprintf("%v (%v)", m["title"], m["year"])
+		if e, _ := f["edition"].(string); e != "" && !s.b.NoEditions {
+			name += " {edition-" + strings.ToUpper(e) + "}"
+		}
+		name += ".mkv"
+		if old, _ := f["relativePath"].(string); old != name {
+			if err := os.Rename(filepath.Join(s.Library, old), filepath.Join(s.Library, name)); err != nil {
+				s.errs = append(s.errs, fmt.Errorf("renaming %s: %w", old, err))
+			}
+		}
+		f["relativePath"] = name
+		m["movieFile"] = f
+	}
 }
 
 // runImport does what Radarr's Manual Import does: move each file into the
@@ -432,7 +562,8 @@ func (s *Server) runImport(body map[string]any) {
 				}
 			}
 			m["hasFile"] = true
-			m["movieFile"] = map[string]any{"relativePath": path.Base(dst),
+			m["movieFile"] = map[string]any{"id": fileID(int(id)), "relativePath": filepath.Base(dst),
+				"edition": "", "indexerFlags": 0,
 				"dateAdded":    time.Now().UTC().Format(time.RFC3339Nano),
 				"quality":      qualityModel(name),
 				"releaseGroup": group,

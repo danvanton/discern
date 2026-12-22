@@ -181,7 +181,7 @@ func TestADiscGoesFromTrayToRadarr(t *testing.T) {
 		t.Errorf("suggested titles %v, want [0] (the longest)", waiting.Titles)
 	}
 
-	if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Direct, nil); err != nil {
+	if err := w.app.Approve(ctx, j.ID, jobs.Approval{Titles: waiting.Titles, Strategy: jobs.Direct}); err != nil {
 		t.Fatal(err)
 	}
 	w.waitFor(t, j.ID, jobs.Done)
@@ -206,7 +206,7 @@ func TestShutdownMidRipThenRestartFinishesTheJob(t *testing.T) {
 	ctx := context.Background()
 	j, _ := w.app.DiscInserted(ctx, "/dev/sr0")
 	waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
-	w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Direct, nil)
+	w.app.Approve(ctx, j.ID, jobs.Approval{Titles: waiting.Titles, Strategy: jobs.Direct})
 	w.waitFor(t, j.ID, jobs.Ripping)
 	time.Sleep(150 * time.Millisecond) // part-way through
 
@@ -251,7 +251,7 @@ func TestEjectOnlyWhenDone(t *testing.T) {
 		ctx := context.Background()
 		j, _ := w.app.DiscInserted(ctx, "/dev/sr0")
 		waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
-		w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Direct, nil)
+		w.app.Approve(ctx, j.ID, jobs.Approval{Titles: waiting.Titles, Strategy: jobs.Direct})
 		want := jobs.Done
 		if fail {
 			want = jobs.Failed
@@ -277,7 +277,7 @@ func TestADiscInsertedWhileBusyStartsLater(t *testing.T) {
 	ctx := context.Background()
 	first, _ := w.app.DiscInserted(ctx, "/dev/sr0")
 	waiting := w.waitFor(t, first.ID, jobs.NeedsYou)
-	if err := w.app.Approve(ctx, first.ID, waiting.Titles, nil, nil, jobs.Direct, nil); err != nil {
+	if err := w.app.Approve(ctx, first.ID, jobs.Approval{Titles: waiting.Titles, Strategy: jobs.Direct}); err != nil {
 		t.Fatal(err)
 	}
 	w.waitFor(t, first.ID, jobs.Ripping)
@@ -362,7 +362,7 @@ func TestALateReportOfTheReadDiscIsNotQueued(t *testing.T) {
 	tray.gen.Store(4)
 	first, _ := w.app.DiscInserted(ctx, "/dev/sr0")
 	waiting := w.waitFor(t, first.ID, jobs.NeedsYou)
-	if err := w.app.Approve(ctx, first.ID, waiting.Titles, nil, nil, jobs.Direct, nil); err != nil {
+	if err := w.app.Approve(ctx, first.ID, jobs.Approval{Titles: waiting.Titles, Strategy: jobs.Direct}); err != nil {
 		t.Fatal(err)
 	}
 	w.waitFor(t, first.ID, jobs.Ripping)
@@ -451,7 +451,7 @@ func TestARemovedDiscForgetsAQueuedDisc(t *testing.T) {
 	ctx := context.Background()
 	first, _ := w.app.DiscInserted(ctx, "/dev/sr0")
 	waiting := w.waitFor(t, first.ID, jobs.NeedsYou)
-	if err := w.app.Approve(ctx, first.ID, waiting.Titles, nil, nil, jobs.Direct, nil); err != nil {
+	if err := w.app.Approve(ctx, first.ID, jobs.Approval{Titles: waiting.Titles, Strategy: jobs.Direct}); err != nil {
 		t.Fatal(err)
 	}
 	w.waitFor(t, first.ID, jobs.Ripping)
@@ -494,7 +494,7 @@ func (w *world) rip(t *testing.T, want jobs.State) *jobs.Job {
 		t.Fatal(err)
 	}
 	waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
-	if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Direct, nil); err != nil {
+	if err := w.app.Approve(ctx, j.ID, jobs.Approval{Titles: waiting.Titles, Strategy: jobs.Direct}); err != nil {
 		t.Fatal(err)
 	}
 	done := w.waitFor(t, j.ID, want)
@@ -578,7 +578,7 @@ func TestADiscsOwnLanguagesAreUsedForItsRip(t *testing.T) {
 	}
 	waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
 	disc := &settings.Languages{Audio: []string{"jpn"}, Subtitles: []string{"eng"}, ForcedOnly: true}
-	if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, disc, jobs.Direct, nil); err != nil {
+	if err := w.app.Approve(ctx, j.ID, jobs.Approval{Titles: waiting.Titles, Languages: disc, Strategy: jobs.Direct}); err != nil {
 		t.Fatal(err)
 	}
 	done := w.waitFor(t, j.ID, jobs.Done)
@@ -609,7 +609,7 @@ func TestApproveRefusesBadDiscLanguages(t *testing.T) {
 	j, _ := w.app.DiscInserted(ctx, "/dev/sr0")
 	waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
 	for _, bad := range []*settings.Languages{{}, {Audio: []string{"xx"}}, {Audio: []string{"eng", "eng"}}} {
-		if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, bad, jobs.Direct, nil); err == nil {
+		if err := w.app.Approve(ctx, j.ID, jobs.Approval{Titles: waiting.Titles, Languages: bad, Strategy: jobs.Direct}); err == nil {
 			t.Errorf("languages %+v were accepted", bad)
 		}
 	}
@@ -771,7 +771,7 @@ func TestBackupAndRemuxEndToEnd(t *testing.T) {
 	fallbackScenario(t, w)
 	j, _ := w.app.DiscInserted(ctx, "/dev/sr0")
 	waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
-	if err := w.app.Approve(ctx, j.ID, waiting.Titles, nil, nil, jobs.Backup, nil); err != nil {
+	if err := w.app.Approve(ctx, j.ID, jobs.Approval{Titles: waiting.Titles, Strategy: jobs.Backup}); err != nil {
 		t.Fatal(err)
 	}
 	w.waitFor(t, j.ID, jobs.Done)
@@ -796,7 +796,7 @@ func TestAWaitingPartIsEjectedOnce(t *testing.T) {
 	ctx := context.Background()
 	j, _ := w.app.DiscInserted(ctx, "/dev/sr0")
 	waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
-	if err := w.app.Approve(ctx, j.ID, waiting.Titles[:1], nil, nil, jobs.Direct, &jobs.Part{Number: 1, Of: 2}); err != nil {
+	if err := w.app.Approve(ctx, j.ID, jobs.Approval{Titles: waiting.Titles[:1], Strategy: jobs.Direct, Part: &jobs.Part{Number: 1, Of: 2}}); err != nil {
 		t.Fatal(err)
 	}
 	w.waitFor(t, j.ID, jobs.WaitingForSet)
@@ -830,7 +830,7 @@ func TestTwoDiscMovieEndToEnd(t *testing.T) {
 			t.Fatalf("disc %d: %v", n, err)
 		}
 		waiting := w.waitFor(t, j.ID, jobs.NeedsYou)
-		if err := w.app.Approve(ctx, j.ID, waiting.Titles[:1], nil, nil, jobs.Direct, &jobs.Part{Number: n, Of: 2}); err != nil {
+		if err := w.app.Approve(ctx, j.ID, jobs.Approval{Titles: waiting.Titles[:1], Strategy: jobs.Direct, Part: &jobs.Part{Number: n, Of: 2}}); err != nil {
 			t.Fatal(err)
 		}
 		parts = append(parts, j.ID)

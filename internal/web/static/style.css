@@ -462,6 +462,22 @@ p.saved { border-left: 3px solid var(--good, var(--accent)); padding-left: 0.6re
   cursor: pointer;
 }
 .title-row.chosen { background: color-mix(in srgb, var(--accent) 8%, transparent); border-radius: 6px; }
+/* A title that may be the film has a box for its edition, shown once it is
+   the one picked. */
+.edition { display: flex; align-items: center; gap: 0.5rem; margin: 0; font-weight: 400; }
+.edition input { flex: 1; min-width: 0; min-height: 2.5rem; }
+.title-item > .edition { padding: 0.5rem; }
+.title-item:not(:has(input[type="radio"]:checked)) > .edition { display: none; }
+/* The cuts to choose between, side by side where there is room (D110) */
+.cuts { border: 0; margin: 0 0 0.75rem; padding: 0; min-width: 0; }
+.cuts legend { padding: 0; font-weight: 600; margin-bottom: 0.5rem; }
+.cut-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.75rem; }
+.cut { display: flex; flex-direction: column; gap: 0.6rem; min-width: 0; padding: 0.75rem; border: 1px solid var(--line); border-radius: 12px; }
+.cut:has(input[type="radio"]:checked) { background: var(--panel); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.cut-pick { display: flex; flex-direction: column; gap: 0.2rem; margin: 0; font-weight: 400; cursor: pointer; overflow-wrap: anywhere; }
+.cut-head { display: flex; align-items: center; gap: 0.5rem; }
+.cut-head input { width: 1.25rem; height: 1.25rem; margin: 0; }
+.cut .edition { flex-direction: column; align-items: stretch; gap: 0.2rem; margin-top: auto; }
 .title-row input { width: 1.25rem; height: 1.25rem; margin: 0.15rem 0 0; }
 .title-len { font-weight: 700; font-variant-numeric: tabular-nums; }
 .title-info { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }

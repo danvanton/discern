@@ -15,23 +15,35 @@ import (
 // and SMB shares all accept.
 const maxName = 255
 
-// LibraryName is the film's folder name in the library, which is also its
-// file's name before ".mkv" (decision D99):
+// LibraryName is the film's folder name in the library when it has no
+// edition, which is also its file's name before ".mkv".
+func LibraryName(n settings.Naming, m jobs.Movie) (string, error) {
+	folder, _, err := LibraryNames(n, m, "")
+	return folder, err
+}
+
+// LibraryNames are the film's folder in the library and its file, without
+// ".mkv" (decisions D99, D112). An edition goes where each media server reads
+// it: Plex on both, Jellyfin after the folder's exact name, on the file only.
 //
-//	Plex:     Alien (1979) {tmdb-348}
-//	Jellyfin: Alien (1979) [tmdbid-348]
+//	Plex:     Alien (1979) {tmdb-348} {edition-Director's Cut}
+//	Jellyfin: Alien (1979) [tmdbid-348] / Alien (1979) [tmdbid-348] - Director's Cut
 //
 // A film with no TMDb id has no id tag, and one with no year no year
 // (decision D106). The title is cleaned of what file names can't hold
 // (CleanTitle), and a title that cleans to nothing is an error: Discern
-// never invents a name.
-func LibraryName(n settings.Naming, m jobs.Movie) (string, error) {
+// never invents a name. An edition that can't be in a file name is an error
+// too: approval already refused those (jobs.CheckEdition).
+func LibraryNames(n settings.Naming, m jobs.Movie, edition string) (folder, file string, err error) {
 	if err := n.Validate(); err != nil {
-		return "", err
+		return "", "", err
+	}
+	if err := jobs.CheckEdition(edition); err != nil {
+		return "", "", err
 	}
 	title := CleanTitle(m.Title)
 	if title == "" {
-		return "", fmt.Errorf("the title %q leaves nothing to name a file with", m.Title)
+		return "", "", fmt.Errorf("the title %q leaves nothing to name a file with", m.Title)
 	}
 	var tail string
 	if m.Year > 0 {
@@ -44,16 +56,24 @@ func LibraryName(n settings.Naming, m jobs.Movie) (string, error) {
 			tail += fmt.Sprintf(" {tmdb-%d}", m.TMDbID)
 		}
 	}
+	var label string // on the file only
+	switch {
+	case edition == "":
+	case n.Or() == settings.NamingJellyfin:
+		label = " - " + edition
+	default:
+		tail += " {edition-" + edition + "}"
+	}
 	// The file adds ".mkv", so the title gives way to fit the name in.
-	title = trimEnds(cutBytes(title, maxName-len(tail)-len(".mkv")))
+	title = trimEnds(cutBytes(title, maxName-len(tail)-len(label)-len(".mkv")))
 	if title == "" {
-		return "", errors.New("the film's name is too long to fit in a file name")
+		return "", "", errors.New("the film's name is too long to fit in a file name")
 	}
-	name := title + tail
-	if reserved(name) {
-		name = "_" + name
+	folder = title + tail
+	if reserved(folder) {
+		folder = "_" + folder
 	}
-	return name, nil
+	return folder, folder + label, nil
 }
 
 // CleanTitle makes a film's title safe as a file name on Linux, Windows and
