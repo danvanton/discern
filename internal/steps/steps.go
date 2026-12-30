@@ -131,9 +131,14 @@ func New(runner *makemkv.Runner, radarr *importer.Radarr, library *importer.Libr
 // that is known (readGeneration).
 func (s *Steps) scanDisc(ctx context.Context, drive string) (*makemkv.Disc, uint64, bool, error) {
 	keyRemoved := false
+	var last error // the last incomplete scan's
 	for attempt := 1; ; attempt++ {
 		if s.WaitReady != nil {
 			if err := s.WaitReady(ctx, drive); err != nil {
+				if last != nil {
+					// Its messages say what went wrong first.
+					err = fmt.Errorf("%w; then the drive wasn't ready for another scan: %w", last, err)
+				}
 				return nil, 0, false, err
 			}
 		}
@@ -152,6 +157,7 @@ func (s *Steps) scanDisc(ctx context.Context, drive string) (*makemkv.Disc, uint
 		if !errors.As(err, &inc) {
 			return d, gen, known, err
 		}
+		last = err
 		if attempt >= s.ScanAttempts {
 			return nil, 0, false, fmt.Errorf("after %d scans: %w", attempt, err)
 		}

@@ -38,8 +38,8 @@ func (m Message) Problem() bool {
 // but without reading the whole disc. Its titles can't be trusted: some are
 // missing, and the rest may be numbered differently from a complete scan.
 //
-// The usual cause is a drive that isn't ready yet, so a later scan may
-// succeed; a damaged disc fails every time.
+// The usual cause is a drive that isn't ready yet, or whose USB connection
+// dropped, so a later scan may succeed; a damaged disc fails every time.
 type IncompleteScanError struct {
 	ReadErrors int
 	Skipped    int
@@ -52,19 +52,22 @@ func (e *IncompleteScanError) Error() string {
 		plural(e.ReadErrors, "read error", "read errors"), plural(e.Skipped, "title skipped", "titles skipped"), e.First)
 }
 
-// checkComplete returns an IncompleteScanError if the scan skipped titles, or
-// read errors say the drive wasn't ready. Other read errors alone don't count:
+// checkComplete returns an IncompleteScanError if MakeMKV couldn't open the
+// disc, the scan skipped titles, or read errors say the drive wasn't ready or
+// was gone (its USB connection dropped). Other read errors alone don't count:
 // copy-protected DVDs (ARccOS, RipGuard) carry deliberately unreadable
 // sectors that MakeMKV reads around on every scan, and a title it couldn't
 // read is reported as skipped anyway.
 func checkComplete(d *Disc) error {
 	e := &IncompleteScanError{}
-	notReady := false
+	failed := false
 	for _, m := range d.Messages {
 		switch m.Code {
 		case msgReadError:
 			e.ReadErrors++
-			notReady = notReady || strings.Contains(m.Text, "NOT READY")
+			failed = failed || strings.Contains(m.Text, "NOT READY") || strings.Contains(m.Text, "No such device")
+		case msgOpenFailed:
+			failed = true
 		case msgTitleSkipped, msgTitleUndecodable:
 			e.Skipped++
 		default:
@@ -74,7 +77,7 @@ func checkComplete(d *Disc) error {
 			e.First = shorten(m.Text, 200)
 		}
 	}
-	if e.Skipped == 0 && !notReady {
+	if e.Skipped == 0 && !failed {
 		return nil
 	}
 	e.Messages = d.Messages

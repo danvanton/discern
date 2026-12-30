@@ -243,6 +243,9 @@ func TestAnUnlistedFeatureIsAHold(t *testing.T) {
 	if !hasText(s.Holds, "title 99 (0:46:00) is feature-length but not in TheDiscDB's record") {
 		t.Errorf("holds %q", s.Holds)
 	}
+	// A loop (D116) is no unknown cut.
+	d.Titles[len(d.Titles)-1].SizeBytes = 1601e9
+	wantPick(t, Decide(Input{Disc: d, Match: m, Indexed: true}), jobs.High, 4)
 }
 
 func indexOf(t *testing.T, discs ...discdb.Disc) *discdb.Index {
@@ -360,6 +363,7 @@ func TestDoubtfulMain(t *testing.T) {
 		{"a long title called an extra (Frosty)", main, []discdb.Title{{Index: 3, Seconds: 2820, Type: "Extra"}}, -1},
 		{"unclassified, but under 45 minutes", main, []discdb.Title{{Index: 3, Seconds: 2600}}, -1},
 		{"unclassified, not twice as long", discdb.Title{Seconds: 2600}, []discdb.Title{{Index: 3, Seconds: 5000}}, -1},
+		{"unclassified and long, but over a disc's size", main, []discdb.Title{{Index: 3, Seconds: 3443, Size: 1601e9}}, -1},
 		{"unclassified and long: the longest", main, []discdb.Title{{Index: 3, Seconds: 2800}, {Index: 7, Seconds: 8092}, {Index: 9, Seconds: 8092}}, 7},
 	} {
 		long, ok := DoubtfulMain(c.main, c.record)
@@ -538,4 +542,57 @@ func TestAnUnlistedCutIsOffered(t *testing.T) {
 			t.Errorf("%s: choices %v, editions %v", name, s.Choices, s.Editions)
 		}
 	}
+}
+
+// A playlist that loops small clips claims more data than any disc holds
+// (decision D116): Elvis's 4K disc has a 57-minute one of 1,601 GB, beside
+// which the film's 70 Mbit/s looked too lean, and the loop was picked.
+func TestATitleBiggerThanADiscIsALoop(t *testing.T) {
+	film, loop := title(8, 159.25, 70.6), title(7, 57.4, 3720)
+	s := decide(disc(loop, film))
+	wantPick(t, s, jobs.Medium, 8)
+	if !hasText(s.Reasons, "title 7 (0:57:24) claims more data than a disc holds (128 GB)") {
+		t.Errorf("reasons %q", s.Reasons)
+	}
+	// A shorter loop is no richer film (D52), and a long one no other cut.
+	wantPick(t, decide(disc(title(1, 30, 3000), film)), jobs.Medium, 8)
+	if cuts := otherCuts(film, []makemkv.Title{title(9, 150, 200)}); len(cuts) != 0 {
+		t.Errorf("a 225 GB title was offered as a cut: %v", cuts)
+	}
+	// A big film that fits on a disc stays one: 126 GB.
+	wantPick(t, decide(disc(title(0, 140, 120))), jobs.Medium, 0)
+}
+
+// The movie couldn't be looked up (decision D115): the pick stands, but the
+// page says so and auto-import waits, also for a disc TheDiscDB knows.
+func TestAFailedLookupHolds(t *testing.T) {
+	ix := sampleIndex(t)
+	d := ownerScan(t, "scan-star-trek-iii-uhd.json")
+	m, _ := ix.Lookup(d, nil)
+	for _, in := range []Input{
+		{Disc: d, Indexed: true, Match: m},
+		{Disc: disc(title(0, 118, 30)), Indexed: true},
+	} {
+		before := Decide(in)
+		in.LookupFailed = "the movie lookup failed: no route to host"
+		s := Decide(in)
+		wantPick(t, s, jobs.Low, before.Titles...)
+		if len(before.Holds) != 0 || s.Reason != in.LookupFailed || Unsure(in, s) != "something is in doubt" {
+			t.Errorf("reason %q, unsure %q", s.Reason, Unsure(in, s))
+		}
+	}
+}
+
+// With no film of 45 minutes, a loop isn't pre-ticked because it is the
+// longest: any other title comes first, even one TheDiscDB rules out.
+func TestTheFallbackSkipsLoops(t *testing.T) {
+	loop, special := title(7, 57.4, 3720), title(4, 25.7, 39.9)
+	s := decide(disc(loop, special))
+	wantPick(t, s, jobs.Low, 4)
+	if !hasText(s.Holds, "no title but a loop is 45 minutes or more: title 4 (0:25:42) is only the longest") {
+		t.Errorf("holds %q", s.Holds)
+	}
+	x := &decision{in: Input{Disc: disc(loop, special)}, byIndex: map[int]makemkv.Title{4: special, 7: loop}, excluded: map[int]bool{4: true}}
+	wantPick(t, x.fromScan(), jobs.Low, 4)
+	wantPick(t, decide(disc(loop)), jobs.Low, 7) // nothing else
 }

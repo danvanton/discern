@@ -180,3 +180,16 @@ func TestCompareCuts(t *testing.T) {
 		t.Errorf("the suggestion %q is back over the user's answer", g.Main[0].Edition)
 	}
 }
+
+// A title claiming more data than a disc holds is a loop (decision D116):
+// it is listed with the extras, not as a possible other cut.
+func TestALoopIsNotAPossibleCut(t *testing.T) {
+	g := groupTitles(&jobs.Job{Titles: []int{0}, Disc: &makemkv.Disc{Titles: []makemkv.Title{
+		{Index: 0, Duration: 2 * time.Hour, SizeBytes: 60e9},
+		{Index: 1, Duration: 110 * time.Minute, SizeBytes: 1600e9},
+		{Index: 2, Duration: 110 * time.Minute, SizeBytes: 55e9},
+	}}}, nil)
+	if len(g.Cuts) != 1 || g.Cuts[0].Index != 2 || len(g.Extras) != 1 || g.Extras[0].Index != 1 {
+		t.Errorf("cuts %+v, extras %+v", g.Cuts, g.Extras)
+	}
+}

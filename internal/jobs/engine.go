@@ -173,12 +173,21 @@ func (e *Engine) step(ctx context.Context, j *Job) error {
 		return e.move(ctx, j, Identifying, fmt.Sprintf("%d titles", len(disc.Titles)))
 
 	case Identifying:
-		movie, err := e.steps.Identify(ctx, j)
-		if err != nil {
-			return e.fail(ctx, j, "identify", err)
+		if j.Disc == nil {
+			return e.fail(ctx, j, "identify", errors.New("no scan to identify the disc from"))
 		}
-		j.Movie = movie
-		return e.move(ctx, j, Selecting, "")
+		movie, err := e.steps.Identify(ctx, j)
+		if ctx.Err() != nil {
+			return ctx.Err() // interrupted: the restart looks it up again
+		}
+		// A failed lookup doesn't cost the scan (decision D115): the job
+		// goes on without a movie. The note takes the reason to Select,
+		// which holds, also after a restart in between.
+		j.Movie, j.Note = movie, ""
+		if err != nil {
+			j.Movie, j.Note = nil, "the movie lookup failed: "+err.Error()
+		}
+		return e.move(ctx, j, Selecting, j.Note)
 
 	case Selecting:
 		sel, err := e.steps.Select(ctx, j)

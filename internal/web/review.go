@@ -207,7 +207,7 @@ func groupTitles(j *jobs.Job, m *jobs.Movie) titleGroups {
 		case isMain(t.Index):
 			row.CanEdit = true
 			g.Main = append(g.Main, row)
-		case float64(t.Duration) >= cutShare*float64(main):
+		case float64(t.Duration) >= cutShare*float64(main) && !selector.OverDisc(t.SizeBytes): // a loop is no cut (D116)
 			row.CanEdit = true
 			g.Cuts = append(g.Cuts, row)
 		case t.Duration >= clipLength:

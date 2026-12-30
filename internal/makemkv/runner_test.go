@@ -491,8 +491,11 @@ func TestInfoFailsClosedOnAnIncompleteScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	notReady := `MSG:2003,0,3,"Error 'Scsi error - NOT READY:LOGICAL UNIT IS IN PROCESS OF BECOMING READY' occurred while reading '/BDMV/STREAM/00113.m2ts' at offset '10278912'","Error '%1' occurred while reading '%2' at offset '%3'","Scsi error - NOT READY:LOGICAL UNIT IS IN PROCESS OF BECOMING READY","/BDMV/STREAM/00113.m2ts","10278912"` + "\n"
+	gone := `MSG:2003,16777216,3,"Error 'Posix error - No such device' occurred while reading 'BD-RE DRIVE' at offset '524288'","Error '%1' occurred while reading '%2' at offset '%3'","Posix error - No such device","BD-RE DRIVE","524288"` + "\n"
 	for name, extra := range map[string]string{
 		"read errors":   notReady + notReady,
+		"drive gone":    gone,
+		"not opened":    `MSG:5010,0,0,"Failed to open disc","Failed to open disc"` + "\n",
 		"title skipped": `MSG:3016,0,1,"Title #00064.mpls was skipped","Title #%1 was skipped","00064.mpls"` + "\n",
 		"undecodable":   `MSG:5043,0,1,"Failed to decode audio/video data for title #38 - invalid mux or internal error, title skipped.","Failed to decode audio/video data for title #%1 - invalid mux or internal error, title skipped.","38"` + "\n",
 	} {

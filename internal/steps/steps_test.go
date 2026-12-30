@@ -903,3 +903,33 @@ func TestIdentifyUsesTheSearch(t *testing.T) {
 		t.Error("identified a job without a scan")
 	}
 }
+
+// Select tells the selector the movie lookup failed (decision D115).
+func TestSelectSaysTheLookupFailed(t *testing.T) {
+	d := &makemkv.Disc{Titles: []makemkv.Title{{Index: 0, Duration: 2 * time.Hour, SizeBytes: 30e9}}}
+	sel, err := New(nil, nil, nil).Select(context.Background(), &jobs.Job{Disc: d, Note: "the movie lookup failed: no route to host"})
+	if err != nil || len(sel.Holds) != 1 || sel.Holds[0] != "the movie lookup failed: no route to host" {
+		t.Errorf("holds %q, err %v", sel.Holds, err)
+	}
+}
+
+// When the drive doesn't come back for the next attempt, the error still
+// carries the incomplete scan, with MakeMKV's messages.
+func TestScanKeepsItsErrorWhenTheDriveIsGone(t *testing.T) {
+	s := New(nil, nil, nil)
+	s.ScanRetryDelay = time.Millisecond
+	gone := errors.New("opening /dev/sr0: no such device or address")
+	waits := 0
+	s.WaitReady = func(context.Context, string) error {
+		if waits++; waits > 1 {
+			return gone
+		}
+		return nil
+	}
+	s.info, _ = scans(notReady)
+	_, err := s.Scan(context.Background(), &jobs.Job{Drive: "/dev/sr0"})
+	var inc *makemkv.IncompleteScanError
+	if !errors.As(err, &inc) || !errors.Is(err, gone) {
+		t.Errorf("err = %v; want the incomplete scan and the missing drive", err)
+	}
+}
