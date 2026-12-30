@@ -26,8 +26,10 @@ var ctx = context.Background()
 
 // fakeSteps records which steps ran and can make one fail or block.
 type fakeSteps struct {
-	mu    sync.Mutex
-	calls []string
+	onIdentify func()
+	selectNote string // the job's note as Select saw it
+	mu         sync.Mutex
+	calls      []string
 
 	auto        bool                // Select returns Auto
 	trial       bool                // Select returns Trial
@@ -63,6 +65,38 @@ func (f *fakeSteps) record(step string) error {
 	return nil
 }
 
+// TestAFailedLookupKeepsTheScan: Radarr being unreachable doesn't cost the
+// scan (decision D115). The job goes on without a movie, Select learns why,
+// and TheDiscDB's movie still fills in.
+func TestAFailedLookupKeepsTheScan(t *testing.T) {
+	steps := &fakeSteps{failIn: "identify", selMovie: &jobs.Movie{TMDbID: 2, Title: "Named by TheDiscDB"}}
+	e := newEnv(t, steps)
+	j, _ := e.store.CreateJob(ctx, "/dev/sr0")
+	if err := e.engine.Run(ctx, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := e.store.Job(ctx, j.ID)
+	if got.State != jobs.NeedsYou || got.Disc == nil || got.Movie == nil || got.Movie.TMDbID != 2 {
+		t.Errorf("ended %s with movie %+v; want needs_you with TheDiscDB's", got.State, got.Movie)
+	}
+	if steps.selectNote != "the movie lookup failed: identify broke" {
+		t.Errorf("Select was told %q", steps.selectNote)
+	}
+}
+
+// A shutdown during the lookup isn't a failed lookup: the job stays in
+// Identifying, and the restart looks the movie up again.
+func TestAnInterruptedLookupRunsAgain(t *testing.T) {
+	cctx, cancel := context.WithCancel(ctx)
+	steps := &fakeSteps{failIn: "identify", onIdentify: cancel}
+	e := newEnv(t, steps)
+	j, _ := e.store.CreateJob(ctx, "/dev/sr0")
+	e.engine.Run(cctx, j.ID)
+	if st := e.state(t, j.ID); st != jobs.Identifying {
+		t.Errorf("the job is %s, want identifying", st)
+	}
+}
+
 func (f *fakeSteps) ran() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -87,12 +121,18 @@ func (f *fakeSteps) Scan(context.Context, *jobs.Job) (*makemkv.Disc, error) {
 	return sampleDisc, f.record("scan")
 }
 func (f *fakeSteps) Identify(context.Context, *jobs.Job) (*jobs.Movie, error) {
+	if f.onIdentify != nil {
+		f.onIdentify()
+	}
 	if f.noMovie {
 		return nil, f.record("identify")
 	}
 	return &jobs.Movie{TMDbID: 1, Title: "Sample", Year: 2020}, f.record("identify")
 }
-func (f *fakeSteps) Select(context.Context, *jobs.Job) (jobs.Selection, error) {
+func (f *fakeSteps) Select(_ context.Context, j *jobs.Job) (jobs.Selection, error) {
+	f.mu.Lock()
+	f.selectNote = j.Note
+	f.mu.Unlock()
 	return jobs.Selection{Titles: []int{0}, Auto: f.auto, Trial: f.trial, Reason: "longest title", Confidence: jobs.Medium,
 		Reasons: []string{"longest title"}, Movie: f.selMovie, Editions: f.editions}, f.record("select")
 }

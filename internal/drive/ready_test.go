@@ -3,7 +3,10 @@ package drive
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -55,5 +58,34 @@ func TestWaitReadyStopsOnShutdown(t *testing.T) {
 	cancel()
 	if err := waitReady(ctx, status, "/dev/sr0", time.Hour, time.Hour); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v; want context.Canceled", err)
+	}
+}
+
+// A USB drive whose connection dropped is waited for, up to the limit; any
+// other error still fails at once.
+func TestWaitReadyWaitsForAMissingDrive(t *testing.T) {
+	for _, c := range []struct {
+		err    error
+		gone   int // checks that fail before the disc is ready
+		waits  bool
+		limit  time.Duration
+		wantOK bool
+	}{
+		{syscall.ENXIO, 2, true, time.Second, true},
+		{syscall.ENODEV, 2, true, time.Second, true},
+		{fs.ErrNotExist, 2, true, time.Second, true},
+		{syscall.ENXIO, 1 << 30, true, 20 * time.Millisecond, false},
+		{fs.ErrPermission, 2, false, time.Second, false},
+	} {
+		calls := 0
+		err := waitReady(context.Background(), func(d string) (State, error) {
+			if calls++; calls <= c.gone {
+				return Unknown, fmt.Errorf("opening %s: %w", d, c.err)
+			}
+			return DiscOK, nil
+		}, "/dev/sr0", c.limit, time.Millisecond)
+		if (err == nil) != c.wantOK || (err != nil && !errors.Is(err, c.err)) || (calls > 1) != c.waits {
+			t.Errorf("%v for %d checks: err %v after %d", c.err, c.gone, err, calls)
+		}
 	}
 }

@@ -15,7 +15,8 @@ import (
 // with TheDiscDB's index when there is one, then decides whether the job
 // may go on without asking (auto).
 func (s *Steps) Select(ctx context.Context, j *jobs.Job) (jobs.Selection, error) {
-	in := selector.Input{Disc: j.Disc, Movie: j.Movie}
+	// At this step the job's note is only ever a failed lookup's (D115).
+	in := selector.Input{Disc: j.Disc, Movie: j.Movie, LookupFailed: j.Note}
 	if s.Index != nil {
 		if ix := s.Index(); ix != nil {
 			in.Indexed = true

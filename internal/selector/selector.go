@@ -44,6 +44,10 @@ const (
 	// is 3.6 Mbit/s; long extras run at 5-17 against the film's 20-100.
 	minRate      = 3e6 // bits per second
 	lowRateShare = 0.5
+	// A title claiming more data than this, the most a disc holds (a
+	// four-layer BDXL; a UHD Blu-ray has at most 100 GB), plays the same
+	// clips over and over (decision D116).
+	maxDiscBytes = 128e9
 	// Titles within this share of each other's length, three or more, mean
 	// a disc with decoy playlists.
 	lookalikeShare = 0.02
@@ -78,6 +82,9 @@ type Input struct {
 	Indexed bool
 	// Movie is the movie Identify found from the disc's name, nil if none.
 	Movie *jobs.Movie
+	// LookupFailed says why Identify couldn't look the movie up, "" if it
+	// could (decision D115). It is a hold: nothing checked the movie.
+	LookupFailed string
 }
 
 // Decide picks the titles to pre-tick, and says why, and what would stop it
@@ -131,6 +138,9 @@ func (x *decision) decisive(f string, a ...any) {
 
 // done fixes the confidence: any hold makes it Low.
 func (x *decision) done(c jobs.Confidence) jobs.Selection {
+	if x.in.LookupFailed != "" {
+		x.hold("%s", x.in.LookupFailed)
+	}
 	if len(x.sel.Holds) > 0 {
 		c = jobs.Low
 	}
@@ -234,7 +244,7 @@ func (x *decision) fromDiscDB() (jobs.Selection, bool) {
 	// shorter one beside much more running time that does line up.
 	var unknown []int
 	for _, t := range x.in.Disc.Titles {
-		if _, ok := m.Titles[t.Index]; !ok && t.Duration >= FeatureLength && !SameVideo(t, main) {
+		if _, ok := m.Titles[t.Index]; !ok && t.Duration >= FeatureLength && !OverDisc(t.SizeBytes) && !SameVideo(t, main) {
 			unknown = append(unknown, t.Index)
 		}
 	}
@@ -263,13 +273,14 @@ func (x *decision) fromDiscDB() (jobs.Selection, bool) {
 
 // otherCuts returns the numbers of the titles in ts that could be another
 // cut of the film (decision D108), each video once: feature-length, near
-// film's length but not the same, and not much leaner. A bare clip (.m2ts)
-// isn't one: it is part of a playlist, often the film without its logo.
+// film's length but not the same, and not much leaner, nor claiming more
+// than a disc holds. A bare clip (.m2ts) isn't one: it is part of a playlist,
+// often the film without its logo.
 func otherCuts(film makemkv.Title, ts []makemkv.Title) []int {
 	var cuts []makemkv.Title
 	for _, t := range ts {
 		share := t.Duration.Seconds() / film.Duration.Seconds()
-		if t.Index == film.Index || t.Duration < FeatureLength || strings.HasSuffix(strings.ToLower(t.SourceFile), ".m2ts") ||
+		if t.Index == film.Index || t.Duration < FeatureLength || OverDisc(t.SizeBytes) || strings.HasSuffix(strings.ToLower(t.SourceFile), ".m2ts") ||
 			share < cutShare || share > 1/cutShare || (t.Duration-film.Duration).Abs() < cutApart || rate(t) < lowRateShare*rate(film) {
 			continue
 		}
@@ -311,7 +322,7 @@ func DoubtfulMain(main discdb.Title, record []discdb.Title) (discdb.Title, bool)
 	var long discdb.Title
 	found := false
 	for _, t := range record {
-		if t.Type != "" || t.Seconds < feature || t.Seconds <= 2*main.Seconds {
+		if t.Type != "" || t.Seconds < feature || t.Seconds <= 2*main.Seconds || OverDisc(t.Size) {
 			continue
 		}
 		if !found || t.Seconds > long.Seconds || t.Seconds == long.Seconds && t.Index < long.Index {
@@ -327,17 +338,29 @@ func (x *decision) fromScan() jobs.Selection {
 	feats := x.features()
 	switch len(feats) {
 	case 0:
-		// The longest title TheDiscDB doesn't rule out, if there is one.
-		candidates := slices.DeleteFunc(slices.Clone(x.in.Disc.Titles), func(t makemkv.Title) bool { return x.excluded[t.Index] })
-		if len(candidates) == 0 {
-			candidates = x.in.Disc.Titles
+		// The longest title that is no loop and that TheDiscDB doesn't rule
+		// out, if there is one; a loop only when there is nothing else.
+		candidates := x.in.Disc.Titles
+		loop := func(t makemkv.Title) bool { return OverDisc(t.SizeBytes) }
+		for _, out := range []func(makemkv.Title) bool{
+			func(t makemkv.Title) bool { return loop(t) || x.excluded[t.Index] },
+			loop,
+		} {
+			if left := slices.DeleteFunc(slices.Clone(x.in.Disc.Titles), out); len(left) > 0 {
+				candidates = left
+				break
+			}
 		}
 		best := longest(candidates)
 		x.sel.Titles = []int{best.Index}
 		if best.Duration >= FeatureLength {
 			x.hold("no feature-length title passed the checks: %s is only the longest", x.name(best.Index))
 		} else {
-			x.hold("no title is %d minutes or more: %s is only the longest", int(FeatureLength.Minutes()), x.name(best.Index))
+			what := ""
+			if slices.ContainsFunc(x.in.Disc.Titles, func(t makemkv.Title) bool { return loop(t) && t.Duration >= FeatureLength }) {
+				what = " but a loop"
+			}
+			x.hold("no title%s is %d minutes or more: %s is only the longest", what, int(FeatureLength.Minutes()), x.name(best.Index))
 		}
 		return x.done(jobs.Low)
 	case 1:
@@ -346,7 +369,7 @@ func (x *decision) fromScan() jobs.Selection {
 		x.decisive("%s is the only feature-length title", x.name(t.Index))
 		var richer []int
 		for _, o := range x.in.Disc.Titles {
-			if o.Duration >= richerLength && o.Duration < t.Duration && !x.excluded[o.Index] &&
+			if o.Duration >= richerLength && o.Duration < t.Duration && !x.excluded[o.Index] && !OverDisc(o.SizeBytes) &&
 				!SameVideo(o, t) && rate(o) > richerShare*rate(t) {
 				richer = append(richer, o.Index)
 			}
@@ -396,10 +419,21 @@ func (x *decision) fromScan() jobs.Selection {
 // each video once, and records what was dropped.
 func (x *decision) features() []makemkv.Title {
 	var feats []makemkv.Title
+	var loops []int
 	for _, t := range x.in.Disc.Titles {
-		if t.Duration >= FeatureLength && !x.excluded[t.Index] {
+		switch {
+		case t.Duration < FeatureLength || x.excluded[t.Index]:
+		case OverDisc(t.SizeBytes):
+			// Out before the bitrates are compared: beside its false one,
+			// the film would look too lean.
+			loops = append(loops, t.Index)
+		default:
 			feats = append(feats, t)
 		}
+	}
+	if len(loops) > 0 {
+		x.reason("%s %s more data than a disc holds (%.0f GB): the same clips over and over",
+			x.names(loops), plural(len(loops), "claims", "claim"), maxDiscBytes/1e9)
 	}
 	if x.excluded != nil {
 		var dropped []int
@@ -526,6 +560,10 @@ func SameVideo(a, b makemkv.Title) bool {
 	}
 	return math.Abs(float64(a.SizeBytes-b.SizeBytes)) <= dupSize*float64(max(a.SizeBytes, b.SizeBytes))
 }
+
+// OverDisc reports whether a title of this many bytes claims more data than
+// any disc holds, so it is a loop (decision D116).
+func OverDisc(bytes int64) bool { return bytes > maxDiscBytes }
 
 // rate is a title's bits per second.
 func rate(t makemkv.Title) float64 {

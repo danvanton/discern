@@ -27,7 +27,7 @@ var plainWords = map[string]plain{
 	jobs.KindDiscChanged: {"The disc in the drive isn't the one this job scanned.",
 		"Put the right disc back and press Retry: Discern scans it again first."},
 	jobs.KindScanIncomplete: {"MakeMKV couldn't read the whole disc.",
-		"Clean the disc and press Retry. If it fails again the same way, the disc may be damaged."},
+		"Check the drive is still connected, clean the disc, and press Retry. If it fails again the same way, the disc may be damaged."},
 	jobs.KindMakeMKVExit: {"MakeMKV stopped with an error.",
 		"Retry once; if it fails the same way, the disc or MakeMKV can't handle this title. Any messages MakeMKV printed are under Details."},
 	jobs.KindMakeMKVExpired: {"MakeMKV has expired: this version is too old to run without a registration key.",
