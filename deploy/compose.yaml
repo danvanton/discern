@@ -57,6 +57,9 @@ services:
 
       DISCERN_USERNAME: admin
       DISCERN_PASSWORD_FILE: /run/secrets/discern_password
+      # For Prometheus reading /metrics, and scripts reading /api/v1/: a key of
+      # at least 24 characters (deploy/README.md, Metrics and alerts).
+      # DISCERN_API_KEY_FILE: /run/secrets/discern_api_key
 
     volumes:
       # Database, the installed MakeMKV and its settings (the key).

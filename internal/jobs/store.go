@@ -34,7 +34,9 @@ type Store interface {
 	// RecordAttempt adds a rip attempt to the strategy history.
 	RecordAttempt(ctx context.Context, a Attempt) error
 	// LastResult returns the result of the latest attempt with this
-	// strategy on this disc and MakeMKV version, or "" if there was none.
+	// strategy on this disc and MakeMKV version, or "" if there was none. A
+	// failed attempt counts only if there is no other: a scratch or a full
+	// disk doesn't undo what a stall said about the disc (decision D66).
 	LastResult(ctx context.Context, disc, makemkv string, s Strategy) (string, error)
 
 	// Sets of a multi-disc movie (decisions D76, D78). OpenSet returns the
@@ -84,7 +86,8 @@ var (
 )
 
 // NotStarted marks a step's error from before its work began, such as a
-// backup with no drive number (decision D72). It says nothing about how the
+// backup with no drive number (decision D72) or a rip whose MakeMKV
+// settings couldn't be written. It says nothing about how the
 // disc behaves, so the strategy history doesn't record it.
 type NotStarted struct{ Err error }
 

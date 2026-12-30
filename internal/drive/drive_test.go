@@ -312,3 +312,18 @@ func TestEveryStateChangeIsLogged(t *testing.T) {
 		t.Errorf("logged\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 }
+
+// A drive that stops answering counts as lost once, until it answers again;
+// one that never answered was never there to lose.
+func TestTrackerCountsALostDrive(t *testing.T) {
+	tr := NewTracker()
+	for _, s := range []State{Unknown, Unknown, DiscOK, Unknown, Unknown, NotReady, DiscOK, Unknown} {
+		tr.observe("/dev/sr0", s, true)
+	}
+	if n := tr.Lost("/dev/sr0"); n != 2 {
+		t.Errorf("lost %d times, want 2", n)
+	}
+	if n := tr.Lost("/dev/sr1"); n != 0 {
+		t.Errorf("another drive lost %d times", n)
+	}
+}

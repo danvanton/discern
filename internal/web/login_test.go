@@ -329,7 +329,7 @@ func TestAPIKey(t *testing.T) {
 	}
 }
 
-// Wrong API keys count as failed logins.
+// Wrong API keys are limited like failed logins.
 func TestWrongAPIKeysAreLockedOut(t *testing.T) {
 	const key = "0123456789abcdef01234567"
 	srv, _ := newServerWith(t, newBackend(), Options{APIKey: key})
@@ -338,6 +338,36 @@ func TestWrongAPIKeysAreLockedOut(t *testing.T) {
 	}
 	if resp, _ := do(t, srv, "GET", "/api/v1/jobs", nil, false, map[string]string{"Authorization": "Bearer " + key}); resp.StatusCode != 429 {
 		t.Errorf("right key during lockout: %d; want 429", resp.StatusCode)
+	}
+}
+
+// Behind a reverse proxy a scraper and the browsers share an address. Its
+// good key doesn't clear the count of failed sign-ins, and its wrong key
+// doesn't lock anyone out of signing in.
+func TestKeysAndSignInsAreCountedApart(t *testing.T) {
+	const key = "0123456789abcdef01234567"
+	scrape := func(srv *httptest.Server, k string) {
+		do(t, srv, "GET", "/api/v1/jobs", nil, false, map[string]string{"Authorization": "Bearer " + k})
+	}
+	signIn := func(srv *httptest.Server, p string) int {
+		resp, _ := do(t, srv, "POST", "/login", url.Values{"username": {user}, "password": {p}}, false, nil)
+		return resp.StatusCode
+	}
+	srv, _ := newServerWith(t, newBackend(), Options{APIKey: key})
+	for range maxFailures {
+		signIn(srv, "guess")
+		scrape(srv, key)
+	}
+	if got := signIn(srv, pass); got != 429 {
+		t.Errorf("sign-in after %d guesses with scrapes between: %d; want 429", maxFailures, got)
+	}
+
+	srv, _ = newServerWith(t, newBackend(), Options{APIKey: key})
+	for range maxFailures {
+		scrape(srv, "guess")
+	}
+	if got := signIn(srv, pass); got != 303 {
+		t.Errorf("sign-in while a scraper is locked out: %d; want 303", got)
 	}
 }
 
@@ -376,5 +406,31 @@ func TestSignOutButton(t *testing.T) {
 	srv := newTestServer(t, h)
 	if _, body := do(t, srv, "GET", "/", nil, false, nil); strings.Contains(body, `action="/logout"`) {
 		t.Error("a Sign out button with no login")
+	}
+}
+
+// /metrics opens with the API key or a signed-in browser, like the API; a
+// scraper without either gets a 401, not the login page.
+func TestMetricsNeedTheKey(t *testing.T) {
+	const key = "0123456789abcdef01234567"
+	m := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("discern_up 1")) })
+	srv, _ := newServerWith(t, newBackend(), Options{APIKey: key, Metrics: m})
+	for _, c := range []struct {
+		signedIn bool
+		header   map[string]string
+		want     int
+	}{
+		{false, nil, 401},
+		{false, map[string]string{"Authorization": "Bearer wrong-key-wrong-key-wrong"}, 401},
+		{false, map[string]string{"Authorization": "Bearer " + key}, 200},
+		{true, nil, 200},
+	} {
+		resp, body := do(t, srv, "GET", "/metrics", nil, c.signedIn, c.header)
+		if resp.StatusCode != c.want || (c.want == 200) != strings.Contains(body, "discern_up") {
+			t.Errorf("signed in %v, %v: %d %q; want %d", c.signedIn, c.header, resp.StatusCode, body, c.want)
+		}
+	}
+	if resp, _ := do(t, srv, "GET", "/metrics/x", nil, false, map[string]string{"Authorization": "Bearer " + key}); resp.StatusCode != 303 {
+		t.Errorf("the key on another page: %d; want 303", resp.StatusCode)
 	}
 }

@@ -36,8 +36,9 @@ type Runner struct {
 	Env []string
 
 	// OnLive, if set, is told how each rip is going after every watchdog
-	// sample, with the drive it reads from. It is called on the rip's
-	// goroutine, so it must return quickly.
+	// sample, with the drive it reads from, and gets a zero Live when
+	// makemkvcon has ended. It is called on the rip's goroutine, so it must
+	// return quickly.
 	OnLive func(device string, l Live)
 
 	// OnScan, if set, is told how each scan is going whenever MakeMKV
@@ -363,6 +364,9 @@ func (r *Runner) watched(ctx context.Context, op, device, outDir string, onProgr
 	}()
 
 	started := time.Now()
+	if r.OnLive != nil {
+		defer r.OnLive(device, Live{})
+	}
 	samples := newRing[Sample](360) // the last hour at the default interval
 	wd := NewWatchdog(r.Watchdog)
 	ticker := time.NewTicker(r.Watchdog.Interval)

@@ -45,7 +45,7 @@ type Config struct {
 	Username     string // web UI login
 	Password     string
 	NoAuth       bool   // development only: turn the login off
-	APIKey       string // for scripts reading /api/v1/ (decision D88); empty: none
+	APIKey       string // for scripts reading /api/v1/ and /metrics (decision D88); empty: none
 	SecureCookie bool   // mark the login cookie Secure, behind HTTPS (decision D89)
 }
 

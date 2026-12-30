@@ -260,6 +260,9 @@ func (e *Engine) step(ctx context.Context, j *Job) error {
 				j.Strategy, j.Failure = Backup, keepBundle(describe("rip", err))
 				return e.move(ctx, j, Stalled, "the rip stalled: trying backup + remux")
 			}
+			if ctx.Err() == nil && !errors.As(err, new(NotStarted)) {
+				e.record(ctx, j, Direct, AttemptFailed)
+			}
 			return e.fail(ctx, j, "rip", err)
 		}
 		e.record(ctx, j, Direct, AttemptOK)

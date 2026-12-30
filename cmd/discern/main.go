@@ -26,6 +26,7 @@ import (
 	"github.com/danvanton/discern/internal/jobs"
 	"github.com/danvanton/discern/internal/makemkv"
 	"github.com/danvanton/discern/internal/makemkv/install"
+	"github.com/danvanton/discern/internal/metrics"
 	"github.com/danvanton/discern/internal/poster"
 	"github.com/danvanton/discern/internal/radarr"
 	"github.com/danvanton/discern/internal/samefs"
@@ -296,6 +297,7 @@ func run(log *slog.Logger) error {
 	handler, err := web.New(a, web.Options{
 		Username: cfg.Username, Password: cfg.Password, NoAuth: cfg.NoAuth, Version: version, Log: log,
 		Sessions: st, APIKey: cfg.APIKey, SecureCookie: cfg.SecureCookie,
+		Metrics: metrics.Handler(st, a, version, engine.MakeMKVVersion, log),
 	})
 	if err != nil {
 		return err

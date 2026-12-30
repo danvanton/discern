@@ -45,7 +45,7 @@ func (s *Store) CreateJob(ctx context.Context, drive string) (*jobs.Job, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := addEvent(ctx, tx, id, now, "", jobs.Detected, ""); err != nil {
+	if err := addEvent(ctx, tx, id, now, "", jobs.Detected, "", ""); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -130,12 +130,14 @@ func (s *Store) RecordAttempt(ctx context.Context, a jobs.Attempt) error {
 }
 
 // LastResult returns the latest attempt's result for a disc, MakeMKV
-// version and strategy, or "" if there was none.
+// version and strategy, or "" if there was none; a failed one only if there
+// is no other.
 func (s *Store) LastResult(ctx context.Context, disc, makemkv string, st jobs.Strategy) (string, error) {
 	var result string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT result FROM rip_attempts WHERE disc = ? AND makemkv = ? AND strategy = ? ORDER BY id DESC LIMIT 1`,
-		disc, makemkv, st).Scan(&result)
+		`SELECT result FROM rip_attempts WHERE disc = ? AND makemkv = ? AND strategy = ?
+		ORDER BY result = ?, id DESC LIMIT 1`, // failed attempts last
+		disc, makemkv, st, jobs.AttemptFailed).Scan(&result)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -334,7 +336,7 @@ func (s *Store) Move(ctx context.Context, j *jobs.Job, to jobs.State, note strin
 		}
 		return fmt.Errorf("%w: job %d is no longer %s", jobs.ErrConflict, j.ID, j.State)
 	}
-	if err := addEvent(ctx, tx, j.ID, now, j.State, to, note); err != nil {
+	if err := addEvent(ctx, tx, j.ID, now, j.State, to, note, eventDetail(j, to)); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -378,10 +380,22 @@ func (s *Store) Events(ctx context.Context, id int64) ([]jobs.Event, error) {
 	return out, rows.Err()
 }
 
-func addEvent(ctx context.Context, tx *sql.Tx, id int64, at time.Time, from, to jobs.State, note string) error {
+// eventDetail is what j's move to a state is counted under in the metrics
+// (decision D119): why it failed, or how sure the selector was.
+func eventDetail(j *jobs.Job, to jobs.State) string {
+	switch {
+	case to == jobs.Failed && j.Failure != nil:
+		return j.Failure.Kind
+	case j.State == jobs.Selecting && (to == jobs.NeedsYou || to == jobs.Ripping) && j.Selection != nil:
+		return string(j.Selection.Confidence)
+	}
+	return ""
+}
+
+func addEvent(ctx context.Context, tx *sql.Tx, id int64, at time.Time, from, to jobs.State, note, detail string) error {
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO job_events (job_id, at, from_state, to_state, note) VALUES (?, ?, ?, ?, ?)`,
-		id, ms(at), from, to, note)
+		`INSERT INTO job_events (job_id, at, from_state, to_state, note, detail) VALUES (?, ?, ?, ?, ?, ?)`,
+		id, ms(at), from, to, note, detail)
 	return err
 }
 
@@ -468,3 +482,5 @@ func isUniqueViolation(err error) bool {
 // of time-zone text.
 func ms(t time.Time) int64     { return t.UnixMilli() }
 func fromMs(v int64) time.Time { return time.UnixMilli(v).UTC() }
+
+func msDuration(v int64) time.Duration { return time.Duration(v) * time.Millisecond }

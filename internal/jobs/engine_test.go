@@ -47,6 +47,7 @@ type fakeSteps struct {
 	onRip       func(func(float64)) // progress reports to send
 	onCheck     func(*jobs.Job)     // called by CheckDisc
 	ripStalls   bool                // Rip returns the watchdog's "stalled"
+	ripErr      error               // if set, what Rip returns
 	backupErr   error               // if set, what Backup returns
 	fallbackErr error               // what Fallback returns
 	remuxNote   string              // what Remux returns as its note
@@ -155,6 +156,10 @@ func (f *fakeSteps) Rip(ctx context.Context, j *jobs.Job, dir string, progress f
 	}
 	if f.failIn == "rip" {
 		return f.record("rip")
+	}
+	if f.ripErr != nil {
+		f.record("rip")
+		return f.ripErr
 	}
 	os.MkdirAll(dir, 0o755)
 	os.WriteFile(filepath.Join(dir, "Sample_t00.mkv"), []byte("rip"), 0o644)
