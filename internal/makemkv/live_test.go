@@ -49,7 +49,7 @@ func TestLiveFrom(t *testing.T) {
 }
 
 // A rip tells OnLive how it is going, with its drive, and a stall's last
-// report carries the verdict.
+// report carries the verdict. A zero report follows once makemkvcon ended.
 func TestRipReportsLive(t *testing.T) {
 	counter := filepath.Join(t.TempDir(), "read-counter")
 	r := testRunner(t, fake.Scenario{Mkv: fake.Mkv{
@@ -75,9 +75,13 @@ func TestRipReportsLive(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(got) == 0 || device != "/dev/sr1" {
+	if len(got) < 2 || device != "/dev/sr1" {
 		t.Fatalf("OnLive was called %d times, for %q", len(got), device)
 	}
+	if end := got[len(got)-1]; end != (Live{}) {
+		t.Errorf("after makemkvcon ended: %+v; want a zero report", end)
+	}
+	got = got[:len(got)-1]
 	if last := got[len(got)-1]; last.Verdict != Stalled {
 		t.Errorf("last report = %+v; want stalled", last)
 	}

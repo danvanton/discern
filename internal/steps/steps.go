@@ -305,11 +305,11 @@ func (s *Steps) Identify(ctx context.Context, j *jobs.Job) (*jobs.Movie, error) 
 func (s *Steps) Rip(ctx context.Context, j *jobs.Job, dir string, progress func(float64)) error {
 	if s.BeforeRip != nil {
 		if err := s.BeforeRip(ctx, j); err != nil {
-			return err
+			return jobs.NotStarted{Err: err}
 		}
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return jobs.NotStarted{Err: err}
 	}
 	sizes := titleSizes(j)
 	var total, done int64

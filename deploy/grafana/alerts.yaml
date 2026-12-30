@@ -1,0 +1,123 @@
+# Discern's alerts for Grafana's own alerting. Copy this file to
+# /etc/grafana/provisioning/alerting/ and restart Grafana. Alerts go where
+# your notification policy sends them.
+#
+# CHANGE datasourceUid if yours isn't "victoriametrics": it is the last part
+# of the data source's address in Grafana (Connections, Data sources).
+# The rules are read-only in Grafana's pages: change them here.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: discern
+    folder: Discern
+    interval: 1m
+    rules:
+      # Also fires when the scrape is refused (a wrong API key) or Discern's
+      # database can't be read: then there are no numbers at all.
+      - uid: discern-down
+        title: Discern is down
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: victoriametrics
+            model: {refId: A, instant: true, range: false, expr: "count(discern_build_info) or vector(0)"}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+        for: 5m
+        noDataState: Alerting
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: Discern gives no metrics
+          description: >-
+            No answer from Discern's /metrics for 5 minutes. Check that the
+            container runs and is healthy, then its log. If it is healthy,
+            check the API key the scraper sends.
+
+      # Compares the total with the one 10 minutes ago, or the last one before
+      # that if Discern or the scraper was down (up to a day). increase()
+      # would take the whole total as new after such a gap. Resolves by itself
+      # after 10 minutes; the job stays failed until it is retried or cancelled.
+      - uid: discern-job-failed
+        title: A Discern job failed
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 900, to: 0}
+            datasourceUid: victoriametrics
+            model: {refId: A, instant: true, range: false, expr: 'max(discern_jobs_total{result="failed"}) - max(last_over_time(discern_jobs_total{result="failed"}[1d] offset 10m))'}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: A disc's job failed
+          description: The job's page in Discern says why, with MakeMKV's messages, and offers Retry.
+
+      # KeepLast: a missed scrape or a restart doesn't start the 4 hours over.
+      - uid: discern-waiting
+        title: A disc is waiting for you
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: victoriametrics
+            model: {refId: A, instant: true, range: false, expr: 'sum(discern_jobs_current{state="needs_you"})'}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        for: 4h
+        noDataState: KeepLast
+        execErrState: Error
+        labels: {severity: info}
+        annotations:
+          summary: A disc has waited over 4 hours for approval
+          description: Open Discern to approve the titles, or take the disc out to cancel the job.
+
+      - uid: discern-drive-missing
+        title: Discern can't read the drive
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: victoriametrics
+            model: {refId: A, instant: true, range: false, expr: 'max by (drive) (discern_drive_state{state="unknown"})'}
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+        for: 5m
+        noDataState: KeepLast
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.drive }} has been unreadable for 5 minutes"
+          description: >-
+            The drive doesn't answer. For a USB drive, check the cable, the hub
+            and its power. After a re-plug the container may need a restart, and
+            the sg device's number may have changed (deploy/README.md).

@@ -98,10 +98,11 @@ type Backend interface {
 // Options configures the server.
 type Options struct {
 	Username, Password string
-	NoAuth             bool     // development only
-	Sessions           Sessions // where sign-ins are kept; needed unless NoAuth
-	APIKey             string   // for scripts reading /api/ (D88); empty: none
-	SecureCookie       bool     // mark the login cookie Secure (D89)
+	NoAuth             bool         // development only
+	Sessions           Sessions     // where sign-ins are kept; needed unless NoAuth
+	APIKey             string       // for scripts reading /api/ and /metrics (D88); empty: none
+	Metrics            http.Handler // serves /metrics; nil: no such page
+	SecureCookie       bool         // mark the login cookie Secure (D89)
 	Version            string
 	Log                *slog.Logger
 }
@@ -169,6 +170,9 @@ func New(b Backend, opt Options) (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/jobs", s.apiJobs)
 	mux.HandleFunc("GET /posters/{tmdb}", s.poster)
 	mux.HandleFunc("GET /jobs/{id}/diagnostics.zip", s.diagnostics)
+	if opt.Metrics != nil {
+		mux.Handle("GET /metrics", opt.Metrics)
+	}
 
 	// Health endpoints sit outside the login, for container health checks.
 	// They say whether Discern works, never anything secret. So do the
@@ -208,7 +212,8 @@ func limitBody(next http.Handler) http.Handler {
 
 // loginGuard counts failed logins per client address and blocks an address
 // after maxFailures in a row, for lockout. It makes guessing the password
-// slow: 10 tries every 15 minutes instead of thousands a second.
+// slow: 10 tries every 15 minutes instead of thousands a second. Wrong API
+// keys are counted the same way, apart from the logins.
 //
 // Behind a reverse proxy every request comes from the proxy's address, so a
 // lockout then blocks everyone using that proxy for a while; that is the

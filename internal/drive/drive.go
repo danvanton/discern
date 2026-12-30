@@ -45,17 +45,19 @@ var ErrUnsupported = errors.New("optical drive control needs Linux")
 // disc, to or from the tray open, the drive empty or unreadable. A flip
 // between "disc ready" and "not ready" isn't one (decision D83). Something
 // that scanned a disc can note the count, and later know the disc can't
-// have been swapped if the count hasn't moved. It also keeps the last state seen, for the dashboard.
+// have been swapped if the count hasn't moved. It also keeps the last state seen,
+// for the dashboard, and how often the drive was lost, for the metrics.
 // It is safe for concurrent use.
 type Tracker struct {
 	mu    sync.Mutex
 	gen   map[string]uint64
 	known map[string]bool
 	state map[string]State
+	lost  map[string]uint64
 }
 
 func NewTracker() *Tracker {
-	return &Tracker{gen: map[string]uint64{}, known: map[string]bool{}, state: map[string]State{}}
+	return &Tracker{gen: map[string]uint64{}, known: map[string]bool{}, state: map[string]State{}, lost: map[string]uint64{}}
 }
 
 // State returns the last state the watcher read for drive: Unknown before
@@ -76,11 +78,22 @@ func (t *Tracker) Generation(drive string) (uint64, bool) {
 	return t.gen[drive], t.known[drive]
 }
 
+// Lost returns how many times drive stopped answering since Discern started,
+// as when its USB connection drops, however briefly.
+func (t *Tracker) Lost(drive string) uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lost[drive]
+}
+
 func (t *Tracker) observe(drive string, s State, changed bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if changed {
 		t.gen[drive]++
+	}
+	if s == Unknown && t.state[drive] != Unknown {
+		t.lost[drive]++
 	}
 	t.known[drive] = true
 	t.state[drive] = s

@@ -1,6 +1,7 @@
 package jobs_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -219,6 +220,42 @@ func TestABackupThatNeverStartedIsNotRecorded(t *testing.T) {
 	e.engine.Run(ctx, j.ID)
 	if r, _ := e.store.LastResult(ctx, fp, "", jobs.Backup); r != jobs.AttemptFailed {
 		t.Errorf("history: Backup %q, want failed", r)
+	}
+}
+
+// A failed Direct rip is in the history for the metrics, but doesn't undo
+// what an earlier stall said about the disc (decision D66). One that never
+// started, or was interrupted, isn't there at all.
+func TestAFailedDirectRipIsRecorded(t *testing.T) {
+	fp := sampleDisc.Fingerprint()
+	failed := jobs.Attempt{Strategy: jobs.Direct, Result: jobs.AttemptFailed}
+	e := newEnv(t, &fakeSteps{failIn: "rip"})
+	e.engine.Run(ctx, e.approved(t, jobs.Direct).ID)
+	if n, _ := e.store.AttemptCounts(ctx); n[failed] != 1 {
+		t.Errorf("attempts %v; want one failed Direct", n)
+	}
+	if r, _ := e.store.LastResult(ctx, fp, "", jobs.Direct); r != jobs.AttemptFailed {
+		t.Errorf("history: Direct %q, want failed", r)
+	}
+	e.store.RecordAttempt(ctx, jobs.Attempt{Disc: fp, Strategy: jobs.Direct, Result: jobs.AttemptStalled})
+	e.store.RecordAttempt(ctx, jobs.Attempt{Disc: fp, Strategy: jobs.Direct, Result: jobs.AttemptFailed})
+	if r, _ := e.store.LastResult(ctx, fp, "", jobs.Direct); r != jobs.AttemptStalled {
+		t.Errorf("history after a stall, then a failure: Direct %q, want stalled", r)
+	}
+
+	e = newEnv(t, &fakeSteps{ripErr: jobs.NotStarted{Err: errors.New("no settings")}})
+	e.engine.Run(ctx, e.approved(t, jobs.Direct).ID)
+	if n, _ := e.store.AttemptCounts(ctx); len(n) != 0 {
+		t.Errorf("a rip that never started: attempts %v", n)
+	}
+
+	e = newEnv(t, &fakeSteps{blockRip: make(chan struct{}), ripStarted: make(chan struct{})})
+	j := e.approved(t, jobs.Direct)
+	stopping, stop := context.WithCancel(ctx)
+	go func() { <-e.steps.ripStarted; stop() }()
+	e.engine.Run(stopping, j.ID)
+	if n, _ := e.store.AttemptCounts(ctx); len(n) != 0 {
+		t.Errorf("an interrupted rip: attempts %v", n)
 	}
 }
 

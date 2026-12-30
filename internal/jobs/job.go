@@ -161,6 +161,16 @@ type Event struct {
 	Note  string
 }
 
+// Transition is one move in some job's history, as the metrics count it
+// (decision D118).
+type Transition struct {
+	From, To State
+	// Detail is the failure's kind when To is Failed, the selector's
+	// confidence when From is Selecting, "" otherwise or when unknown.
+	Detail string
+	After  time.Duration // how long the job was in From
+}
+
 // Selection is what the Select step decided: the selector's decision
 // (internal/selector, decisions D43-D49). It is saved with the job, so the
 // review page shows what made the choice even after TheDiscDB's index has

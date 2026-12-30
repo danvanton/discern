@@ -95,8 +95,8 @@ func (s *server) credentialsOK(user, pass string) bool {
 	return userOK && passOK
 }
 
-// auth lets a request through with a session, or, on /api/, with the API
-// key (D88). Anything else goes to the login page.
+// auth lets a request through with a session, or, on /api/ and /metrics,
+// with the API key (D88). Anything else goes to the login page.
 func (s *server) auth(next http.Handler) http.Handler {
 	if s.opt.NoAuth {
 		return next
@@ -114,7 +114,7 @@ func (s *server) auth(next http.Handler) http.Handler {
 		switch {
 		case ok:
 			next.ServeHTTP(w, r)
-		case strings.HasPrefix(r.URL.Path, "/api/"):
+		case strings.HasPrefix(r.URL.Path, "/api/"), r.URL.Path == "/metrics":
 			if s.apiKeyOK(w, r) {
 				next.ServeHTTP(w, r)
 			}
@@ -155,20 +155,25 @@ func (s *server) apiKeyOK(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "sign in, or send an API key", http.StatusUnauthorized)
 		return false
 	}
+	// Keys are counted apart from sign-ins: behind a reverse proxy both come
+	// from one address, and a scraper's good key every 30 s would clear the
+	// count of someone guessing the password, or its wrong key lock everyone
+	// out of signing in.
 	ip := clientIP(r)
-	if wait := s.guards.blocked(ip); wait > 0 {
+	guard := "key " + ip
+	if wait := s.guards.blocked(guard); wait > 0 {
 		tooManyLogins(w, wait)
 		return false
 	}
 	got, want := sha256.Sum256([]byte(key)), sha256.Sum256([]byte(s.opt.APIKey))
 	if subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
-		n := s.guards.fail(ip)
+		n := s.guards.fail(guard)
 		s.log.Warn("wrong API key", "ip", ip, "failures", n)
 		w.Header().Set("WWW-Authenticate", `Bearer realm="Discern", error="invalid_token"`)
 		http.Error(w, "wrong API key", http.StatusUnauthorized)
 		return false
 	}
-	s.guards.reset(ip)
+	s.guards.reset(guard)
 	return true
 }
 

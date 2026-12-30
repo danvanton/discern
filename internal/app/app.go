@@ -580,10 +580,18 @@ func (a *App) Diagnostics(name string) (string, bool) {
 
 // SetLive records how drive's rip is going. It is makemkv.Runner.OnLive.
 // A job ripping several titles starts makemkvcon once per title; the run's
-// first start is kept, since its progress counts all titles together.
+// first start is kept, since its progress counts all titles together. A zero
+// report says makemkvcon has ended: from then on there are no speeds.
 func (a *App) SetLive(drive string, l makemkv.Live) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if l == (makemkv.Live{}) {
+		if e, ok := a.live[drive]; ok {
+			e.at = time.Time{} // too old to show; the start is kept
+			a.live[drive] = e
+		}
+		return
+	}
 	if prev, ok := a.live[drive]; ok && !prev.Started.IsZero() && prev.Started.Before(l.Started) {
 		l.Started = prev.Started
 	}
@@ -645,6 +653,14 @@ func (a *App) DriveState(d string) drive.State {
 		return drive.Unknown
 	}
 	return a.Trays.State(d)
+}
+
+// DriveLost is how many times drive d stopped answering since the start.
+func (a *App) DriveLost(d string) uint64 {
+	if a.Trays == nil {
+		return 0
+	}
+	return a.Trays.Lost(d)
 }
 
 // Wait waits for running jobs to stop after base is cancelled, at most

@@ -29,6 +29,17 @@ ARG TARGETARCH
 ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/discern ./cmd/discern
+# The licences of the libraries compiled in, which ask to go with the program.
+# A library without one fails the build.
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go list -deps -f '{{with .Module}}{{if .Version}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/discern > /tmp/modules \
+ && sort -u /tmp/modules | while read -r path dir; do \
+      mkdir -p "/out/third-party/$path" \
+      && find "$dir" -maxdepth 1 -type f \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) \
+           -exec cp {} "/out/third-party/$path/" \; \
+      && { [ -n "$(ls -A "/out/third-party/$path")" ] || { echo "no licence file: $path"; exit 1; }; } \
+      || exit 1; \
+    done
 
 
 FROM ${DEBIAN_IMAGE} AS makemkv-oss
@@ -99,6 +110,7 @@ RUN useradd --system --uid 10001 --user-group --no-create-home --home-dir /confi
 
 COPY --from=build /out/discern /usr/local/bin/discern
 COPY LICENSE /usr/share/doc/discern/LICENSE
+COPY --from=build /out/third-party/ /usr/share/doc/discern/third-party/
 
 # MakeMKV keeps its settings (and the key) in $HOME/.MakeMKV, so HOME points
 # at the persistent volume.

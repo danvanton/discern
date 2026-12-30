@@ -44,6 +44,29 @@ Install it as a custom app from YAML (Apps → Discover Apps → ⋮ → Install
 - Only one app can use the drive at a time. Stop any other MakeMKV app first.
 - Put staging on the same dataset as the library.
 
+## Metrics and alerts
+
+`/metrics` gives Prometheus metrics to anyone who sends the API key. To collect them with Prometheus or VictoriaMetrics and show them in Grafana:
+
+1. Make a key, for example with `openssl rand -hex 32`. Put it in a secret file, and set `DISCERN_API_KEY_FILE` to that file's path in the container.
+2. Give the scraper the same key in a file of its own, and add a job:
+
+   ```yaml
+   - job_name: discern
+     scrape_interval: 30s
+     authorization:
+       type: Bearer
+       credentials_file: /etc/victoriametrics/secrets/discern-api.key # CHANGE
+     static_configs:
+       - targets: ["192.168.1.10:8790"] # CHANGE
+   ```
+
+   After 10 wrong keys the scraper's address is refused for 15 minutes; signing in still works.
+3. Import `grafana/dashboard.json` (Dashboards → New → Import), or copy it to the folder Grafana loads dashboards from.
+4. For the alerts, copy `grafana/alerts.yaml` to `/etc/grafana/provisioning/alerting/`, set its `datasourceUid`, and restart Grafana. They go where your notification policy sends them.
+
+The first scrape brings every job from before it at once, so the first day's bar on "Jobs ended per day" is the whole past.
+
 ## First-deployment check
 
 No automated test can put a disc in a real drive, so check these once on a new install:

@@ -47,6 +47,16 @@ func TestLiveIsKeptPerDrive(t *testing.T) {
 	if l, _ := a.Live("/dev/sr0"); !l.Started.Equal(first) {
 		t.Errorf("start = %v; want the run's first, %v", l.Started, first)
 	}
+	// Once makemkvcon has ended there are no speeds, though the run goes on
+	// (a remux, say); its next title still keeps the start.
+	a.SetLive("/dev/sr0", makemkv.Live{})
+	if _, ok := a.Live("/dev/sr0"); ok {
+		t.Error("speeds outlived makemkvcon")
+	}
+	a.SetLive("/dev/sr0", makemkv.Live{Started: time.Now()})
+	if l, ok := a.Live("/dev/sr0"); !ok || !l.Started.Equal(first) {
+		t.Errorf("next title: start = %v, %v; want the run's first, %v", l.Started, ok, first)
+	}
 	a.endLive("/dev/sr0")
 	if _, ok := a.Live("/dev/sr0"); ok {
 		t.Error("speeds outlived the run")

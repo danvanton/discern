@@ -58,7 +58,7 @@ Everything else is on the web UI's **Settings** page, saved in Discern's databas
 | `DISCERN_RADARR_API_KEY` | (none) | or `_FILE` |
 | `DISCERN_RADARR_ROOT_FOLDER` | (none) | where Radarr adds new movies, as Radarr sees it |
 | `DISCERN_USERNAME`, `DISCERN_PASSWORD` | (required) | web UI login; the password needs at least 12 characters; or `_FILE` |
-| `DISCERN_API_KEY` | (none) | key for scripts reading `/api/v1/`, sent as `Authorization: Bearer <key>`; at least 24 characters; or `_FILE`. Without it, the API answers only a signed-in browser |
+| `DISCERN_API_KEY` | (none) | key for scripts reading `/api/v1/` and Prometheus reading `/metrics`, sent as `Authorization: Bearer <key>`; at least 24 characters; or `_FILE`. Without it, both answer only a signed-in browser |
 | `DISCERN_SECURE_COOKIE` | `false` | mark the login cookie Secure; set it only when Discern is reached over HTTPS (a reverse proxy), or signing in stops working |
 | `DISCERN_LISTEN` | `:8790` | |
 | `DISCERN_DATA_DIR` | `/config` | the database |
@@ -75,6 +75,10 @@ Everything else is on the web UI's **Settings** page, saved in Discern's databas
 | `DISCERN_DRIVE_POLL` | `2s` | |
 | `DISCERN_DISCDB_URL` | Discern's daily TheDiscDB index | where to download [TheDiscDB](https://github.com/TheDiscDb/data)'s disc data from, once a day (a few MB, `https://` only); `off` to not download it. The index must be signed with Discern's own key, so another address can only be a copy of Discern's published files (index, `.sha256` and `.sig`), not an index built elsewhere |
 | `DISCERN_INSECURE_NO_AUTH` | `false` | development only: turns the login off |
+
+## Metrics
+
+Discern has Prometheus metrics at `/metrics`: discs done and failed, where the time goes, rip speeds, the drive's state. The totals come from its saved history, so they survive restarts. `deploy/grafana/` has a Grafana dashboard and alerts; [how to set them up](deploy/README.md#metrics-and-alerts).
 
 ## Legal
 

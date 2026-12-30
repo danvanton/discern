@@ -118,7 +118,7 @@ flowchart TB
 | `jobs` | The state machine that moves a disc through the steps, one worker per drive. | via the packages above |
 | `store` | SQLite: jobs, their history, settings. | the database file |
 | `web` | Server-rendered pages and a JSON API on the same data. | HTTP |
-| `metrics` | Prometheus counters and histograms, structured logs. | `/metrics` |
+| `metrics` | Works Prometheus metrics out from the saved job history, the drives and the running rip. | `/metrics` |
 
 **Why these boundaries.**
 
@@ -551,7 +551,7 @@ The second route skips MakeMKV's muxer entirely. Opening the backup in MakeMKV i
 
 - **When it is used:**
   - **Automatically:** when the watchdog reports a stall (decision D64), if staging has room for the whole disc (`backup` copies all of it, extras included) plus the title: the largest the disc could be (100 GB for a UHD, 50 GB for a Blu-ray), plus the title's size and a margin (decision D68). With less, the job goes to **Needs you** and says how much space is missing. Blu-ray and UHD only: a DVD has no playlist to build from.
-  - **Up front:** when the strategy history says the direct route already stalled on this disc with this MakeMKV version (decision D66). Dolby Vision profile 7 alone is not a reason: the owner's Star Trek UHDs are profile 7 and ripped Direct.
+  - **Up front:** when the strategy history says the direct route already stalled on this disc with this MakeMKV version (decision D66); a rip that failed in another way since doesn't undo that. Dolby Vision profile 7 alone is not a reason: the owner's Star Trek UHDs are profile 7 and ripped Direct.
   - **By hand:** "Rip with backup + remux" on the review and failure pages (decision D69).
 - **Languages.** The remux keeps the same tracks a Direct rip would, through `mkvmerge`'s track options (decision D67).
 - **Strategy history.** Each attempt is stored in SQLite: disc fingerprint (TheDiscDB `ContentHash` or a hash of the title shapes), MakeMKV version, strategy, result. A newer MakeMKV version resets the "known bad" mark, so Discern tries Direct again after an upgrade.
@@ -619,23 +619,33 @@ The second route skips MakeMKV's muxer entirely. Opening the backup in MakeMKV i
 
 ## 12. Observability
 
-**Metrics** (Prometheus format at `/metrics`):
+**Metrics** (Prometheus format at `/metrics`, package `internal/metrics`, decisions D117-D120):
 
 | Metric | Type | Question it answers |
 |---|---|---|
-| `discern_jobs_total{result}` | counter | How many discs went through, and how many failed? |
+| `discern_jobs_current{state}` | gauge | What is Discern doing, and is a disc waiting for me? |
+| `discern_jobs_total{result}` | counter | How many discs went through (`done`), and how many failed or were cancelled? |
+| `discern_job_failures_total{kind}` | counter | What goes wrong? The kinds are the failure page's (D36), such as `scan-incomplete`. |
 | `discern_step_duration_seconds{step}` | histogram | Where does the time go: scan, rip, import? |
-| `discern_rip_bytes_total` | counter | Throughput, drive health over time. |
-| `discern_selection_total{confidence,auto}` | counter | How often does it act alone vs ask? |
-| `discern_makemkv_errors_total{code}` | counter | Which MakeMKV failures are common? |
-| `discern_rip_read_bytes_per_second{drive}`, `discern_rip_write_bytes_per_second{drive}` | gauge | Is the rip healthy right now? The gap between the two is the stall signal; alert on it. |
-| `discern_rip_stalls_total{verdict}` | counter | How often does MakeMKV stall or hang? |
-| `discern_rip_strategy_total{strategy,result}` | counter | How often is the fallback needed, and does it work? |
-| `discern_drive_state{drive}` | gauge | Empty, loaded, busy. |
+| `discern_selections_total{confidence,action}` | counter | How often does it go on alone (`auto`) or ask (`asked`), and how sure was it? |
+| `discern_rip_attempts_total{strategy,result}` | counter | How often does MakeMKV stall, how often is the fallback needed, and does it work? |
+| `discern_rip_read_bytes_per_second{drive}`, `discern_rip_write_bytes_per_second{drive}` | gauge | Is the rip healthy right now? Only there while a rip runs. |
+| `discern_drive_state{drive,state}` | gauge | Empty, open, ready, or not answering (`unknown`)? 1 for the state it is in, 0 for the others. |
+| `discern_drive_lost_total{drive}` | counter | Does the drive drop off USB? |
+| `discern_build_info{version,makemkv}` | gauge | Which versions run? |
+
+- **The totals come from the database** (D118). Nothing is counted as it happens: at each scrape the collector reads every job's saved history (`job_events`) and the rip attempts, and works the numbers out. Discern is redeployed often and sees a disc a day at most, so counters in memory would mostly show the time since the last update. Jobs and their history are never deleted, so the totals only go up, as a counter must. The price is that the jobs from before the first scrape all appear in it.
+- **What memory holds:** the drives' states, the rip's speeds (D30), and `discern_drive_lost_total`, which starts at 0 with Discern. The drive is read every 2 s (`DISCERN_DRIVE_POLL`), so that counter also sees drops shorter than a scrape's interval.
+- **Why a job failed and how sure the selector was** are saved with the history event (`job_events.detail`, migration 011): the job itself keeps only its latest failure, and a retry clears it. Events from before the migration are filled in where the job still knows; the rest count as `unknown`.
+- **A step is timed only if it finished.** A rip that stalled, failed or was cancelled says nothing about how long a rip takes, and waiting for the user isn't a step. A step that a restart interrupted includes the time Discern was down.
+- **Counters start at 0** for every label known beforehand, or Prometheus couldn't see the first step up. The failure kinds are the exception: they appear with their first failure, so the alert uses `discern_jobs_total`.
+- **It fails closed:** when the database can't be read, the scrape is a 500 with no numbers. Half of them would look like counters falling.
+- **Access** is the API key's (D88), or a signed-in browser.
+- **Not exported:** MakeMKV's raw message codes and a total of bytes ripped, which this section first planned (the failure kinds say more, and the byte total would reset at every restart), and Go's own runtime metrics.
 
 **Logs:** structured JSON through Go's `log/slog`, one field set per job (`job_id`, `drive`, `step`), so one disc's story can be filtered out of the log.
 
-**Dashboard:** a Grafana dashboard JSON shipped in `deploy/`, built on the metrics above.
+**Dashboard and alerts** (decision D120), in `deploy/grafana/`: a dashboard, and four rules for Grafana's own alerting: Discern gives no metrics for 5 minutes, a job failed, a disc has waited over 4 hours for the user, and the drive can't be read for 5 minutes. There is no alert for a stalled rip, which this section first planned: the watchdog stops it and starts the fallback by itself, and a fallback that fails is a failed job. A test checks that both files use only metrics that exist.
 
 ---
 
@@ -701,7 +711,7 @@ Recordings come from real discs. When a disc behaves oddly in real use, its scan
     - **Changing the username or password signs everyone out.** At start Discern derives a slow, salted fingerprint of the two (PBKDF2-SHA256) and compares it with the one saved; if they differ, every session is deleted and the new fingerprint saved. Only the fingerprint is stored, never the password.
     - **The cookie** is `HttpOnly` (page scripts can't read it) and `SameSite=Lax` (another site's forms never carry it). It is marked `Secure` only when `DISCERN_SECURE_COOKIE=true` (D89): Discern serves plain HTTP on the LAN, where a Secure cookie would never come back. Discern doesn't guess HTTPS from `X-Forwarded-Proto`, which a client could fake. If the setting is on and the login page is opened over plain HTTP (no TLS, and no `X-Forwarded-Proto: https`, which is read only for this), the page says signing in can't work, and the log warns once.
     - **Signed out**, a page sends the browser to `/login`, which returns it to the page afterwards. Only a path on Discern itself is followed, never another site (no open redirect). An htmx refresh gets `HX-Redirect` instead, so a session that ends while the dashboard is open goes to the login page rather than leaving a stale page. `/login` and `/static/` (the stylesheet, htmx, toggle.js) are outside the login. Signed-in pages are sent with `Cache-Control: no-store`, so Back after signing out doesn't show them from the browser's cache (posters keep their day-long cache). After a wrong password the username isn't shown again: it may be the password, typed into the wrong box.
-    - **Scripts use an API key** (D88): `DISCERN_API_KEY` or `DISCERN_API_KEY_FILE`, at least 24 characters, sent as `Authorization: Bearer <key>`. It opens only `/api/v1/` (and `/metrics` once there are metrics): read-only, so a scraper's config never holds the password. Without a key set, the API answers only a signed-in browser. A wrong key counts as a failed login.
+    - **Scripts use an API key** (D88): `DISCERN_API_KEY` or `DISCERN_API_KEY_FILE`, at least 24 characters, sent as `Authorization: Bearer <key>`. It opens only `/api/v1/` and `/metrics`: read-only, so a scraper's config never holds the password. Without a key set, the API answers only a signed-in browser. Wrong keys are limited like failed logins, but counted apart from them.
   - **Forged requests are refused.** A browser sends its cookie with requests another website causes, so any request that changes something must come from Discern's own pages: its `Origin` header must be this host, or `Sec-Fetch-Site` must be `same-origin`. This covers signing in and out too, so another site can't sign a browser in to an account of its own.
   - **Headers:**
     - a strict Content-Security-Policy: everything from `'self'`, nothing inline, no framing;
@@ -710,7 +720,7 @@ Recordings come from real discs. When a disc behaves oddly in real use, its scan
 
     Nothing in the pages is inline, so the policy blocks nothing Discern needs. Even the progress bar is a native `<progress>` element rather than a styled `div`.
   - **Request bodies are capped at 64 KiB.** `/healthz` and `/readyz` are the only pages outside the login. `/readyz` says only which checks passed; the error details, which can include internal addresses and paths, are on the logged-in dashboard.
-  - **Failed logins are limited.** Each one is logged with the client's address, but not the username typed, since a password typed into the wrong box would land in the log. After 10 in a row from one address, that address is refused (HTTP 429) for 15 minutes, which turns thousands of guesses a second into 10 every quarter hour. Behind a reverse proxy every request comes from the proxy's address, so a lockout then blocks everyone using it for a while: the price of not trusting forwarded headers, which a client could fake.
+  - **Failed logins are limited.** Each one is logged with the client's address, but not the username typed, since a password typed into the wrong box would land in the log. After 10 in a row from one address, that address is refused (HTTP 429) for 15 minutes, which turns thousands of guesses a second into 10 every quarter hour. Behind a reverse proxy every request comes from the proxy's address, so a lockout then blocks everyone using it for a while: the price of not trusting forwarded headers, which a client could fake. Wrong API keys have a count of their own, so a scraper behind that proxy neither clears the count of failed logins with every good key nor locks anyone out of signing in with a wrong one.
 - **Least privilege:** non-root, only the drive's devices, and writes only to `/config` and the media path. Every file move is checked to stay inside the configured roots (path traversal guard).
 - **Secrets** stay out of logs, out of the UI after saving, and out of the repo. TMDb's token (`DISCERN_TMDB_TOKEN` or `_FILE`, D98) is sent only in an `Authorization: Bearer` header, never in a URL.
 - **Supply chain:**
@@ -727,6 +737,7 @@ Recordings come from real discs. When a disc behaves oddly in real use, its scan
 - MakeMKV's proprietary part (`makemkv-bin`, with `makemkvcon`) is **never redistributed**. Each user downloads it through Discern, accepts its EULA with an explicit setting and supplies a key.
 - MakeMKV's open-source part (`makemkv-oss`) is compiled into the image (decision D14). Its source files carry LGPL-2.1 or GPL headers. Its `License.txt` is MakeMKV's EULA, which also allows redistributing the software unmodified and repackaging its Linux part, as long as the program files and the licence stay unchanged. The image keeps that licence in `/usr/share/doc/makemkv-oss/`, and each GitHub release attaches the exact source tarball.
   - `make install` also installs `libmmbd`, which lets other players (VLC and the like) decrypt discs through makemkvcon. The Dockerfile deletes it and the build fails if it is there (D103). Discern doesn't need it: makemkvcon 2.0.0 links only libmakemkv, libdriveio, libcurl and libc, and in makemkv-oss only the GUI, which isn't built, uses libmmbd. The release still attaches the whole, unmodified source tarball.
+- The Go libraries compiled into Discern are under permissive licences (MIT, BSD, Apache-2.0), which ask that their texts go with the program. The image holds them in `/usr/share/doc/discern/third-party/`, collected at build time from the modules that are really in the binary; the build fails if one has none.
 - TheDiscDB data is MIT-licensed. Discern credits it and downloads it at runtime.
 - TMDb's [API terms](https://www.themoviedb.org/api-terms-of-use) (paragraph 3, as of 2023-10-20) ask every app that uses its data or images for two things:
   - **its logo**, less prominent than the app's own name or logo. The Settings page's About section shows TMDb's "Alt short" logo, 14 px high, unchanged, from TMDb's branding page and recorded in `internal/web/static/THIRD_PARTY.md`;
@@ -860,6 +871,10 @@ Recordings come from real discs. When a disc behaves oddly in real use, its scan
 | D114 | **The parts of a set must agree on the edition**: approving a part that names another edition than a part already in the set is refused; an empty one is fine | Accepted (2026-12-21) | Two names can mean two cuts, and the joined film would be filed under whichever disc finished last | Join them and add a note (nothing blocks, but the wrong film is made first); fail the join (after hours of ripping, and an approved edition can't be changed) |
 | D115 | **A failed movie lookup doesn't fail the job**: it goes on to choosing the titles without a movie, with a hold that says why; TheDiscDB's movie still fills in, and auto-import waits | Accepted (2026-12-30) | Radarr was unreachable for a moment on 2026-12-28, and a good 4-minute scan was lost: Retry starts with a new scan | Fail but keep the scan (a Retry for every short outage); keep trying for a few minutes (a longer outage still costs the scan, and the job looks stuck) |
 | D116 | **A title over 128 GB is a loop**, ruled out before the bitrates are compared. Amends D45 | Accepted (2026-12-30) | No disc holds more, so it is a fact rather than a tuned number. It took the wrong picks from 4 to 0 and got 7 more of 3,367 discs right | Over 150 Mbit/s (the same score, but a chosen number: the richest film is at 115); always ask when a disc has one (asks about discs it can get right) |
+| D117 | **`/metrics` is written with Prometheus's own Go library** (`client_golang`) | Accepted (2026-12-30) | It is the standard, it checks names, types and labels, and its custom collector fits numbers read from the database. It adds 8 modules and 2.4 MB to a 15.7 MB binary | By hand (no dependency, but the escaping and histogram rules are ours to get right); VictoriaMetrics' library (smaller, fewer checks) |
+| D118 | **The totals and step times are worked out from the job history at each scrape**, not counted in memory | Accepted (2026-12-30) | Discern restarts at every update and sees few discs: counters in memory would lose most of what they are for. The history is there, complete and never deleted | Counters in memory (reset at every restart); a table of counters (a second copy of the history, which can drift from it) |
+| D119 | **A focused set of metrics**: jobs by state and result, failures by kind, step times, alone or asked, rip attempts, speeds, drive state, versions. The failure's kind and the selector's confidence are saved with the history event (`job_events.detail`, migration 011) | Accepted (2026-12-30) | Each answers a question the owner has. A failure's kind is a fixed, short list; MakeMKV's codes mean little on a graph | Section 12's first list, with a counter per MakeMKV code and the bytes ripped; results, drive and speed only (can't show where the time goes) |
+| D120 | **A Grafana dashboard and alert file ship in `deploy/grafana/`**, alerting on what needs the user: Discern down, a job failed, a disc waiting for hours, the drive missing | Accepted (2026-12-30) | Grafana's own alerting is what the homelab runs. A stall is no alert: the watchdog deals with it | Prometheus rules (more portable, but the homelab has nothing to run them); the dashboard alone |
 
 ---
 
