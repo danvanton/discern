@@ -38,7 +38,9 @@ func (a *App) ApplyLanguages(ctx context.Context, j *jobs.Job) error {
 	rule := ""
 	if l != nil {
 		audio := l.Audio
-		if !perDisc {
+		// The choice for this disc was made for its film: an extra in another
+		// language still keeps its own.
+		if !perDisc || j.State == jobs.RippingExtras {
 			if own := ownAudio(j, audio); len(own) > 0 {
 				a.log.Info("a title has no audio in the chosen languages; keeping its own for this rip",
 					"job", j.ID, "chosen", audio, "kept", own)

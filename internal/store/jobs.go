@@ -22,7 +22,7 @@ var _ jobs.Store = (*Store)(nil)
 
 // The set's part count comes from disc_sets: a job only stores its set and
 // its part number.
-const jobColumns = `id, drive, state, disc, movie, titles, selection, languages, failure, note, failed_in, strategy, target, edition, progress, created_at, updated_at,
+const jobColumns = `id, drive, state, disc, movie, titles, selection, languages, failure, note, failed_in, strategy, target, edition, extras, progress, created_at, updated_at,
 	set_id, part, (SELECT parts FROM disc_sets WHERE disc_sets.id = jobs.set_id)`
 
 func (s *Store) CreateJob(ctx context.Context, drive string) (*jobs.Job, error) {
@@ -288,6 +288,10 @@ func (s *Store) Move(ctx context.Context, j *jobs.Job, to jobs.State, note strin
 	if err != nil {
 		return err
 	}
+	extras, err := extrasJSON(j.Extras)
+	if err != nil {
+		return err
+	}
 	var set, part sql.NullInt64
 	if j.Part != nil {
 		set = sql.NullInt64{Int64: j.Part.Set, Valid: true}
@@ -306,9 +310,9 @@ func (s *Store) Move(ctx context.Context, j *jobs.Job, to jobs.State, note strin
 	// so a Move from an older copy of the job can't undo a newer value.
 	res, err := tx.ExecContext(ctx, `UPDATE jobs
 		SET state = ?, disc = ?, movie = ?, titles = ?, selection = ?, languages = ?, failure = ?, note = ?, failed_in = ?,
-		    strategy = ?, target = ?, edition = ?, set_id = ?, part = ?, updated_at = ?
+		    strategy = ?, target = ?, edition = ?, extras = ?, set_id = ?, part = ?, updated_at = ?
 		WHERE id = ? AND state = ?`,
-		to, disc, movie, string(titles), selection, langs, failure, j.Note, j.FailedIn, j.Strategy, j.Target, j.Edition, set, part, ms(now),
+		to, disc, movie, string(titles), selection, langs, failure, j.Note, j.FailedIn, j.Strategy, j.Target, j.Edition, extras, set, part, ms(now),
 		j.ID, j.State)
 	if isUniqueViolation(err) {
 		// Three unique indexes guard jobs; SQLite names the columns of the
@@ -360,6 +364,40 @@ func (s *Store) SetProgress(ctx context.Context, id int64, progress float64) err
 	return nil
 }
 
+// SaveExtras writes how a job's extras went, with the diagnostics of one
+// that stalled, only while it rips them: the
+// state is part of the condition, as in Move, so a job that has moved on
+// isn't changed.
+func (s *Store) SaveExtras(ctx context.Context, j *jobs.Job) error {
+	extras, err := extrasJSON(j.Extras)
+	if err != nil {
+		return err
+	}
+	failure, err := jsonOrNull(j.Failure)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE jobs SET extras = ?, failure = ?, updated_at = ? WHERE id = ? AND state = ?`,
+		extras, failure, ms(s.now()), j.ID, jobs.RippingExtras)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return fmt.Errorf("%w: job %d isn't ripping extras", jobs.ErrConflict, j.ID)
+	}
+	return nil
+}
+
+// extrasJSON stores no extras as SQL NULL.
+func extrasJSON(extras []jobs.Extra) (sql.NullString, error) {
+	if len(extras) == 0 {
+		return sql.NullString{}, nil
+	}
+	return jsonOrNull(&extras)
+}
+
 func (s *Store) Events(ctx context.Context, id int64) ([]jobs.Event, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT job_id, at, from_state, to_state, note FROM job_events WHERE job_id = ? ORDER BY id`, id)
@@ -403,12 +441,12 @@ func addEvent(ctx context.Context, tx *sql.Tx, id int64, at time.Time, from, to 
 // have this Scan method.
 func scanJob(row interface{ Scan(...any) error }) (*jobs.Job, error) {
 	var j jobs.Job
-	var disc, movie, selection, langs, failure sql.NullString
+	var disc, movie, selection, langs, failure, extras sql.NullString
 	var titles string
 	var created, updated int64
 	var set, part, parts sql.NullInt64
 	if err := row.Scan(&j.ID, &j.Drive, &j.State, &disc, &movie, &titles, &selection, &langs, &failure,
-		&j.Note, &j.FailedIn, &j.Strategy, &j.Target, &j.Edition, &j.Progress, &created, &updated, &set, &part, &parts); err != nil {
+		&j.Note, &j.FailedIn, &j.Strategy, &j.Target, &j.Edition, &extras, &j.Progress, &created, &updated, &set, &part, &parts); err != nil {
 		return nil, err
 	}
 	if set.Valid {
@@ -448,6 +486,11 @@ func scanJob(row interface{ Scan(...any) error }) (*jobs.Job, error) {
 		j.Failure = new(jobs.Failure)
 		if err := json.Unmarshal([]byte(failure.String), j.Failure); err != nil {
 			return nil, fmt.Errorf("job %d failure: %w", j.ID, err)
+		}
+	}
+	if extras.Valid {
+		if err := json.Unmarshal([]byte(extras.String), &j.Extras); err != nil {
+			return nil, fmt.Errorf("job %d extras: %w", j.ID, err)
 		}
 	}
 	j.CreatedAt, j.UpdatedAt = fromMs(created), fromMs(updated)

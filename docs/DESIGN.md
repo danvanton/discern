@@ -265,6 +265,44 @@ MakeMKV's disc name is searched first, then the volume label if the name finds n
 
 **API key.** It is sent in the `X-Api-Key` header, never in a URL, so it can't end up in a log line or an error message.
 
+### Extras
+
+Trailers, deleted scenes, featurettes and the like, kept beside the film (decisions D121-D126; the owner's request of 2026-11-14).
+
+**What the discs hold** (the 2026-12-31 index, 4,040 movie discs):
+
+| Discs | With named extras | Named extras, median and 90th percentile | Their size |
+|---|---|---|---|
+| 2,033 Blu-rays with the film | 85% | 5-6, 17-24 | about 6.5 GB, 16-18 GB |
+| 1,016 UHDs with the film | 39% | none, 8 | none, 14 GB |
+| 709 DVDs with the film | 77% | 4, 18 | 0.7 GB, 2.7 GB |
+| 273 bonus discs (no film) | all | 14, 31 | 20 GB, 47 GB |
+
+- Most UHDs carry no extras: they are on the Blu-ray in the same box, or on a bonus disc. That disc goes in after the film is already in the library, so extras from the film's own disc alone would miss most of them.
+- Every title TheDiscDB gives a type also has a name. About 24% of the extras are contained in another one (a "Play All" and its parts), so keeping everything would keep much of it twice.
+- A film disc also has titles of 2 minutes or more that TheDiscDB doesn't name: 1-2 at the median, 8-18 at the 90th percentile.
+
+**What the players and Radarr do** (Plex's article, and Jellyfin's and Radarr's source, read 2026-12-31):
+
+- Plex and Jellyfin both read eight subfolders of the film's folder: `Behind The Scenes`, `Deleted Scenes`, `Featurettes`, `Interviews`, `Scenes`, `Shorts`, `Trailers`, `Other`. Plex needs "Use local assets" on for the library, and may need Refresh Metadata for a film it already has.
+- Radarr skips all eight when it scans a film's folder (`DiskScanService`), so an extra can't be taken for the film. Its upgrades replace only the film's file. Deleting a film with its files deletes the whole folder, extras included (to the recycle bin, if one is set).
+
+TheDiscDB's types map to the folders so: Trailer to `Trailers`, DeletedScene to `Deleted Scenes`, Featurette to `Featurettes`, Interview to `Interviews`, Scene to `Scenes`, Short to `Shorts`; Extra, Music, Episode and Other to `Other`.
+
+**How it is built.** Part A, extras from the film's own disc, was built on 2026-12-31. Part B, a disc that gives extras alone (D122), is still to come.
+
+- **On the review page** (`internal/web/extras.go`), every title that isn't the film has "Keep as an extra", with a name and a kind once it is ticked. Two sorts of title aren't offered: one over 128 GB (a loop, D116), and one nearly as long as the film that TheDiscDB doesn't call an extra, since it may be another cut (D113). TheDiscDB's names are filled in; a name used twice on a disc gets "(2)".
+- **Repeats** (`selector.ExtraRepeats`, pure) are found by comparing the Blu-ray playlists' segments. A title that others make up completely (a "Play All") is the one marked; otherwise the part inside a longer title is, and of two with the same video, the later. "Tick all" leaves the marked ones out. Checked on all 4,040 discs of the 2026-12-31 index: of 30,174 named titles it marks 1,890, and leaving those out loses no video on any disc. DVDs aren't compared: their segments are numbered within each title.
+- **At approval**, whatever could only fail after the rip is refused: a name that leaves nothing for a file, two extras that would be one file, a library folder Discern can't use, a film Radarr keeps under another root folder. Extras are saved on the job (`jobs.extras`, migration 012), each with its result.
+- **After the import** the job goes to `RippingExtras`. Each extra runs the film's own steps for one title (`steps.Extra`): check that the film's folder can be written to, check the disc, rip or remux, verify, then a rename into the folder. The folder is looked up again each time, and Radarr is asked where it is. The film's own file must be there too, or `DISCERN_LIBRARY_DIR` isn't Radarr's root folder.
+- **A failure** is saved with its reason, and the next extra goes on. An error that every extra would meet (another disc, no film folder) fails the rest at once. The job ends Done, and the disc stays in when any failed, so that they can be tried again.
+- **Stopping the extras** (the job's Cancel) keeps the film and the extras so far, and ends the job Done.
+- **From a backup:** once the film is verified, its backup moves beside the job's staging folder (`<id>-backup`), because Radarr scans the job's folder at import. It is removed after the last extra, before the job is saved as Done, so a crash can't leave it behind. The room check before a backup counts the extras too. Failed extras tried again take the same route (D127), since a direct rip would stall as the film's did: the disc is backed up again first, which takes as long as it did for the film. Keeping the backup for a retry that may never come would hold up to 100 GB of staging.
+- **Languages** chosen for the disc (D34) apply to its extras too, but an extra with no audio in them keeps its own: the choice was made for the film.
+- **The time left** counts only the extras of the current run, timed from the state's start or, after a restart, from MakeMKV's.
+- **Not yet:** a disc that is part of a multi-disc set can't give extras, because its film is imported only after the last disc. Such an approval is refused.
+- **To see on a real disc:** how long MakeMKV takes to open the disc again for each extra, and whether Verify's size range suits small titles.
+
 ## 6. Jobs, state and recovery
 
 ```mermaid
@@ -292,6 +330,9 @@ stateDiagram-v2
     Joining --> Importing
     Joining --> Failed: tracks differ, or no room
     Importing --> Done
+    Importing --> RippingExtras: extras were chosen
+    RippingExtras --> Done: whether or not each worked
+    Done --> RippingExtras: the failed extras again
     Scanning --> Failed
     Ripping --> Failed
     BackingUp --> Failed
@@ -310,13 +351,14 @@ stateDiagram-v2
   - `WaitingForSet`: stays waiting, with the finished part kept in staging.
   - `Joining`: the partial joined file is deleted and the join runs again from the parts, which are kept until the joined file is verified.
   - `Importing`: ask Radarr first whether the movie already has the file. Import steps are **idempotent**: running one twice does no harm, because each checks before acting.
+  - `RippingExtras`: goes on with the first extra that has no result yet, from an empty folder. One that was already moved is found in the film's folder and left there.
   - `NeedsYou`: stays waiting.
 - **Clean shutdown.** On `SIGTERM` (what `docker stop` sends), stop taking new discs, let a running import finish, and stop a running rip cleanly. The job is then resumed at the next start. The whole shutdown fits in 8 s (2 s for the web server, 6 s for jobs), inside the 10 s Docker allows after SIGTERM before it kills the container. A job still running then is safe to cut off: its state is saved, an interrupted rip starts again, and an interrupted import is picked up by the next start (the importer recognises a finished import, and joins one still running in Radarr).
 - **One job per drive at a time.** A second disc in the same drive is only seen after the first job leaves the drive. The database enforces this too: a partial unique index on `jobs(drive)` covers only active states, so no bug in Go code can start two jobs on one drive.
 
 ### How it is built (v0.1)
 
-- **The state machine is a table.** `internal/jobs/state.go` lists, for each state, the states it may move to. The engine refuses any other move. v0.1 had the states up to `Done`, `Failed` and `Cancelled`; v0.2 adds `Stalled`, `BackingUp` and `Remuxing` for the fallback (decision D65). `WaitingForSet` and `Joining` come with multi-disc movies (decisions D74-D81).
+- **The state machine is a table.** `internal/jobs/state.go` lists, for each state, the states it may move to. The engine refuses any other move. v0.1 had the states up to `Done`, `Failed` and `Cancelled`; v0.2 adds `Stalled`, `BackingUp` and `Remuxing` for the fallback (decision D65). `WaitingForSet` and `Joining` come with multi-disc movies (decisions D74-D81), and `RippingExtras` with extras (D125).
 - **Every step is safe to run again,** so recovery needs no special code. After a restart, the engine runs the step that the saved state names:
   - Scan, identify, select and verify only read.
   - Ripping always starts by emptying the job's staging folder.
@@ -598,7 +640,7 @@ The second route skips MakeMKV's muxer entirely. Opening the backup in MakeMKV i
     - **Eject when done** as a Settings page option (added 2026-11-14; decision D25 removes `DISCERN_EJECT`). The owner wants the tray left shut. On the homelab drive (USB, JMicron bridge) the eject call reported success but the tray didn't open; unexplained so far.
     - **Failures in plain words,** with MakeMKV's own messages folded underneath (decisions D35-D37). Each failure is saved with a short kind (disc changed, scan incomplete, rip stalled or hung, MakeMKV error, file too small, no audio, lossless track lost, Radarr refused, or the step's own name), and the page turns the kind into a sentence and what to do. The technical reason, up to 50 of MakeMKV's messages (the known errors first, then the last lines, in order; known error codes marked) and, after a stall or hang, the diagnostics bundle as a .zip download are folded under it. The dashboard's recent list shows the plain sentence.
     - **Pick the cut** when a disc holds more than one (added 2026-11-14; designed as D108-D113, 2026-12-20: built: the check, the choice on the page, the saved edition, and both import targets). The Wrath of Khan UHD has the Director's Edition (title 14, `00801.mpls`, 1:56:31) and the theatrical cut (title 30, `00800.mpls`, 1:53:03): two long titles within a few minutes of each other that share most of their segments. Discern should show the cuts side by side, named where it can tell (TheDiscDB's data, or the length matched to known runtimes), let the user choose, and record the choice as the edition in Radarr (`{edition-…}` naming). It brings forward part of the v0.4 editions work; a global "prefer the theatrical / extended cut" default could follow.
-    - **Say what each title is** (added 2026-11-14), so the user can choose extras to import as well: main feature, other cut, deleted scenes, featurettes, trailers, a "play all" of other titles, menu clips and duplicates. Names come from TheDiscDB where the disc is known (decision D5; its data names titles per disc). Otherwise Discern labels what the scan shows (length, segment maps, duplicates, play-all), and says it is a guess. Where chosen extras go is a design question still to settle: Radarr manages only the movie file, so extras would go into the movie's folder with Plex/Jellyfin extras naming (`Featurettes/`, `-deleted`), which the Library target (D9) already has to know.
+    - **Say what each title is** (added 2026-11-14), so the user can choose extras to import as well: main feature, other cut, deleted scenes, featurettes, trailers, a "play all" of other titles, menu clips and duplicates. Names come from TheDiscDB where the disc is known (decision D5; its data names titles per disc). Otherwise Discern labels what the scan shows (length, segment maps, duplicates, play-all), and says it is a guess. Designed as D121-D126 (section 5, "Extras"), which settle where they go and drop the guessing: a title TheDiscDB doesn't name is the user's to name. Built for extras on the film's own disc.
     - ~~Grey out the language choices~~ on the Settings page while "MakeMKV's default selection" is on: done in v0.1.4. A small script file of Discern's own, `static/toggle.js` (since v0.1.6 shared with the review page's language panel), disables the whole group, for the mouse, the keyboard and screen readers, and disabled controls aren't sent. It is a file, not inline, so the Content-Security-Policy is unchanged; there is still no build step (D4). If the script doesn't run, CSS dims the group and the server ignores it.
     - **A standard login page** instead of the browser's Basic-authentication popup (added 2026-11-14; section 15 planned it). Built with decisions D86-D89 (section 15): sessions in the database, 30 days extended with use, a Sign out button, the Secure flag only when asked, and an API key for scripts.
   - **Build order** (chosen 2026-11-15): the dashboard and the ripping page first (job cards named by movie, posters, drive states, elapsed time and time left, read and write speeds, the watchdog's state), then the review page (the calmer title list, per-job languages, the cut picker and title labels once their designs are settled), then the failure page, then the login page.
@@ -875,6 +917,13 @@ Recordings come from real discs. When a disc behaves oddly in real use, its scan
 | D118 | **The totals and step times are worked out from the job history at each scrape**, not counted in memory | Accepted (2026-12-30) | Discern restarts at every update and sees few discs: counters in memory would lose most of what they are for. The history is there, complete and never deleted | Counters in memory (reset at every restart); a table of counters (a second copy of the history, which can drift from it) |
 | D119 | **A focused set of metrics**: jobs by state and result, failures by kind, step times, alone or asked, rip attempts, speeds, drive state, versions. The failure's kind and the selector's confidence are saved with the history event (`job_events.detail`, migration 011) | Accepted (2026-12-30) | Each answers a question the owner has. A failure's kind is a fixed, short list; MakeMKV's codes mean little on a graph | Section 12's first list, with a counter per MakeMKV code and the bytes ripped; results, drive and speed only (can't show where the time goes) |
 | D120 | **A Grafana dashboard and alert file ship in `deploy/grafana/`**, alerting on what needs the user: Discern down, a job failed, a disc waiting for hours, the drive missing | Accepted (2026-12-30) | Grafana's own alerting is what the homelab runs. A stall is no alert: the watchdog deals with it | Prometheus rules (more portable, but the homelab has nothing to run them); the dashboard alone |
+| D121 | **Extras go in the film's own folder, in the subfolders Plex and Jellyfin both read** (`Trailers/`, `Deleted Scenes/`...). Discern moves them there itself, by a rename, for both targets; for Radarr it asks Radarr which folder the film is in | Accepted (2026-12-31) | Both players read them and Radarr skips them. One way for both targets. Discern must see Radarr's library folder on staging's filesystem; where it can't, the page says why extras aren't offered | A suffix on the file name (`-trailer`: a cluttered folder); a separate extras library (no link to the film) |
+| D122 | **A disc can give extras alone, for a film already in the library**, as well as with its film | Accepted (2026-12-31) | Only 39% of UHDs carry extras; the rest are on the box's Blu-ray or bonus disc. "Already has the film", which refuses an approval today (D105), becomes the condition for this kind | Only from the film's own disc (simpler, but misses most of a UHD owner's extras) |
+| D123 | **TheDiscDB's names are used as they are; any other title can be kept once the user names it** and picks its kind (`Other` unless changed). Discern doesn't guess a name. A title contained in another is marked, so a "Play All" and its parts aren't both kept by accident | Accepted (2026-12-31) | A wrong label stays in the library for years. A title the scan can't tell apart is only a length | TheDiscDB's titles only (nothing for an unknown disc); a guess from the length (a 2-minute title is as often a deleted scene as a trailer) |
+| D124 | **No extra is ticked beforehand**; one button ticks all the named ones, less the duplicates. Auto-import takes the film alone | Accepted (2026-12-31) | Extras cost time and space, and which ones are worth keeping is taste. A setting can follow once the owner has used it | Kinds to keep, chosen in Settings (also for auto-import); all named ones ticked |
+| D125 | **The film comes first and never waits on an extra**: film ripped, verified and imported, then the extras, in a new state that holds the drive. An extra that stalls or fails its check is skipped and listed on the job, which still ends Done; the failed ones can be tried again while the disc is in | Accepted (2026-12-31) | A bad 2-minute trailer mustn't cost a good 60 GB rip, and the film can be watched while the extras rip | All or nothing (one import, but an extra can sink the film); a job of its own for the extras (cleaner states, but two cards for one disc) |
+| D126 | **One makemkvcon run per extra**, as Rip does for titles today; from the backup, without reading the disc again, when the film came by backup + remux. An extra already in the folder is left alone and noted, never replaced | Accepted (2026-12-31) | makemkvcon rips one title or all of them. Each run opens the disc again, probably 2.5-5 minutes on a UHD, to be measured; most UHDs have few extras | `all` with a minimum length (one run, but copies every loop and duplicate); always back up the whole disc (quick for many extras, 90 minutes for a few) |
+| D127 | **Failed extras of a disc that needed backup + remux are tried again from a new backup.** The first backup goes when the job ends, whether or not extras failed | Accepted (2026-12-31) | A direct rip would stall as the film's did. Nothing stays in staging for a retry that may never come. The film's folder is checked first, so a problem there costs no backup; a retry that gets past it takes as long as the film's backup did (about 90 minutes on a UHD) | Keep the backup while extras have failed (a retry in minutes, but up to 100 GB held in staging, and a rule needed for when to delete it) |
 
 ---
 

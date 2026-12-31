@@ -133,7 +133,14 @@ func (c *collector) collectHistory(ch chan<- prometheus.Metric, moves []jobs.Tra
 	}
 	steps := prometheus.NewHistogramVec(stepDuration, []string{"step"})
 	for _, m := range moves {
-		if m.To.Terminal() || m.To == jobs.Failed {
+		// A job's film is in once its import ends, with extras to come or
+		// not. Counting that, not the end of its extras, counts a job once
+		// however often its extras are tried again.
+		switch {
+		case m.From == jobs.Importing && m.To == jobs.RippingExtras:
+			ended[[2]string{string(jobs.Done)}]++
+		case m.From == jobs.RippingExtras:
+		case m.To.Terminal() || m.To == jobs.Failed:
 			ended[[2]string{string(m.To)}]++
 		}
 		if m.To == jobs.Failed {
@@ -167,7 +174,7 @@ func finished(from, to jobs.State) bool {
 		return to == jobs.Verifying
 	case jobs.BackingUp:
 		return to == jobs.Remuxing
-	case jobs.Scanning, jobs.Identifying, jobs.Selecting, jobs.Remuxing, jobs.Verifying, jobs.Joining, jobs.Importing:
+	case jobs.Scanning, jobs.Identifying, jobs.Selecting, jobs.Remuxing, jobs.Verifying, jobs.Joining, jobs.Importing, jobs.RippingExtras:
 		return to != jobs.Failed && to != jobs.Cancelled
 	}
 	return false

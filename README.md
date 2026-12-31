@@ -64,7 +64,7 @@ Everything else is on the web UI's **Settings** page, saved in Discern's databas
 | `DISCERN_DATA_DIR` | `/config` | the database |
 | `DISCERN_STAGING_DIR` | `/media/staging` | rips wait here; put it on the same filesystem as the library. Relative paths are made absolute |
 | `DISCERN_RADARR_STAGING_DIR` | same as staging | the staging folder as Radarr's container sees it; must be absolute |
-| `DISCERN_LIBRARY_DIR` | (none) | the movie library as Discern sees it. It makes the Library target available: Discern names each film's folder and file for Plex or Jellyfin and moves the rip there itself, which needs staging on the same filesystem. Discern also warns at start-up when they aren't |
+| `DISCERN_LIBRARY_DIR` | (none) | the movie library as Discern sees it. It makes the Library target available: Discern names each film's folder and file for Plex or Jellyfin and moves the rip there itself, which needs staging on the same filesystem. Discern also warns at start-up when they aren't. With Radarr as the target, it must be Radarr's root folder as Discern sees it; Discern then puts the extras you choose (trailers, deleted scenes) in the film's own folder there |
 | `DISCERN_TMDB_TOKEN` | (none) | TMDb's API Read Access Token (not the v3 API key), or `_FILE`. Without Radarr, it gives the movie search, posters and film lengths; without either, Discern finds only the films TheDiscDB lists, and any other is typed in by title and year |
 | `DISCERN_RADARR_QUALITY_PROFILE` | `Any` | profile for movies Discern adds (always unmonitored) |
 | `MAKEMKV_ACCEPT_EULA` | (none) | set to `yes` once you have read and accept [MakeMKV's licence](https://www.makemkv.com/eula/); until then Discern installs nothing and stops |

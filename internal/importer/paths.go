@@ -30,3 +30,14 @@ func (m PathMap) ToRemote(p string) (string, error) {
 	// Radarr runs on Linux: its paths use forward slashes.
 	return path.Join(m.Remote, filepath.ToSlash(rel)), nil
 }
+
+// ToLocal maps p, a path as Radarr sees it, which must be inside Remote.
+// Anything else is an error: Discern has no idea where it is.
+func (m PathMap) ToLocal(p string) (string, error) {
+	root := strings.TrimSuffix(path.Clean(m.Remote), "/")
+	rel, ok := strings.CutPrefix(path.Clean(p), root+"/")
+	if !ok {
+		return "", fmt.Errorf("%q is outside Radarr's root folder %q, the only one Discern can see", p, m.Remote)
+	}
+	return filepath.Join(m.Local, filepath.FromSlash(rel)), nil
+}

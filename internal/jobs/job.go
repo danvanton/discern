@@ -43,6 +43,9 @@ type Job struct {
 	// or types it on approval; auto-import takes the selector's
 	// (decisions D109, D110).
 	Edition string
+	// Extras are the titles to keep beside the film, chosen on approval,
+	// and how each went (decisions D121-D126).
+	Extras []Extra
 
 	// Why the job is waiting in NeedsYou, or why it failed, in one sentence
 	// for the UI.

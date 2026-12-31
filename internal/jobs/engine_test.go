@@ -54,6 +54,10 @@ type fakeSteps struct {
 	backupSaw   string              // the folder Backup was given
 	joinErr     error               // if set, what Join returns
 	joinSaw     []string            // the part folders Join was given
+
+	extraErr    map[int]error                                       // what Extra returns for a title
+	onExtra     func(ctx context.Context, x jobs.Extra, dir string) // called by Extra
+	extraBackup []string                                            // the backup folder each Extra was given
 }
 
 func (f *fakeSteps) record(step string) error {
@@ -197,6 +201,21 @@ func (f *fakeSteps) Import(_ context.Context, _ *jobs.Job, dir string) (string, 
 		f.importDone(dir)
 	}
 	return f.importNote, f.record("import")
+}
+
+func (f *fakeSteps) Extra(ctx context.Context, _ *jobs.Job, x jobs.Extra, backupDir, dir string, progress func(float64)) error {
+	f.mu.Lock()
+	f.calls = append(f.calls, "extra "+x.Name)
+	f.extraBackup = append(f.extraBackup, backupDir)
+	f.mu.Unlock()
+	if f.onExtra != nil {
+		f.onExtra(ctx, x, dir)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	progress(1)
+	return f.extraErr[x.Title]
 }
 
 type env struct {

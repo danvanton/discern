@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 
+	"github.com/danvanton/discern/internal/importer"
 	"github.com/danvanton/discern/internal/jobs"
+	"github.com/danvanton/discern/internal/selector"
 	"github.com/danvanton/discern/internal/settings"
 )
 
@@ -63,6 +66,54 @@ func (a *App) TargetReady(t jobs.Target) error {
 		return a.libraryReady()
 	}
 	return t.Validate()
+}
+
+// ExtrasReady says why extras can't be kept beside a film imported into t,
+// or nil when they can (decision D121): Discern moves them into the film's
+// folder itself, so it must see the library, Radarr's too, on staging's
+// filesystem.
+func (a *App) ExtrasReady(t jobs.Target) error {
+	if t == jobs.TargetRadarr && a.LibraryDir == "" {
+		return errors.New("Discern can't see Radarr's library folder: mount it and set DISCERN_LIBRARY_DIR to it")
+	}
+	return a.libraryReady()
+}
+
+// checkExtras refuses an approval's extras that could only fail after the
+// film is ripped: no way to put them in its folder, two that would be one
+// file, or a title too large to be anything but a loop (decision D116).
+// movie is the one the approval chooses, nil to keep the job's.
+func (a *App) checkExtras(ctx context.Context, id int64, movie *jobs.Movie, extras []jobs.Extra) error {
+	if len(extras) == 0 {
+		return nil
+	}
+	t, err := a.Target(ctx)
+	if err != nil {
+		return err
+	}
+	if err := a.ExtrasReady(t); err != nil {
+		return fmt.Errorf("extras can't be kept: %w", err)
+	}
+	j, err := a.store.Job(ctx, id)
+	if err != nil {
+		return err
+	}
+	if j.Disc != nil {
+		for _, t := range j.Disc.Titles {
+			if selector.OverDisc(t.SizeBytes) && slices.ContainsFunc(extras, func(x jobs.Extra) bool { return x.Title == t.Index }) {
+				return fmt.Errorf("title %d claims more data than any disc holds: it is a loop, not an extra", t.Index)
+			}
+		}
+	}
+	if movie == nil {
+		movie = j.Movie
+	}
+	if a.ExtrasFolder != nil && movie != nil {
+		if err := a.ExtrasFolder(ctx, t, *movie); err != nil {
+			return fmt.Errorf("extras can't be kept: %w", err)
+		}
+	}
+	return importer.CheckExtras(extras)
 }
 
 // libraryCheckEvery is how long a library check's answer is kept: the

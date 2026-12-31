@@ -105,8 +105,10 @@ func newWorld(t *testing.T, ripDelay int, db string) *world {
 	fr, url := radarrtest.NewTest(t, staging, "/data/staging")
 	fr.SetLookup(map[string]any{"tmdbId": 603, "title": "The Matrix", "year": 1999})
 	rc, _ := radarr.New(url, fr.APIKey)
+	library := fr.Library // both targets share it, as on a real server
 	imp, err := importer.NewRadarr(rc, importer.RadarrConfig{
 		RootFolder: "/movies", Staging: importer.PathMap{Local: staging, Remote: "/data/staging"},
+		Library:   importer.PathMap{Local: library, Remote: "/movies"},
 		PollEvery: 5 * time.Millisecond, CommandTimeout: 10 * time.Second,
 	})
 	if err != nil {
@@ -122,8 +124,6 @@ func newWorld(t *testing.T, ripDelay int, db string) *world {
 	runner.Env = []string{fake.EnvVar + "=" + string(sc)}
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	library := filepath.Join(dir, "Movies")
-	os.MkdirAll(library, 0o755)
 	lib := &importer.Library{Dir: library}
 	jobSteps := steps.New(runner, imp, lib)
 	engine := jobs.NewEngine(st, jobSteps, staging, log)
@@ -132,6 +132,7 @@ func newWorld(t *testing.T, ripDelay int, db string) *world {
 	os.MkdirAll(staging, 0o755)
 	a.LibraryDir, a.StagingDir, a.SameFilesystem = library, staging, samefs.Check
 	engine.Target, engine.Has = a.Target, jobSteps.Has
+	a.ExtrasFolder = jobSteps.ExtrasFolder
 	lib.Naming = a.Naming
 	search := importer.RadarrSearch{Client: rc}
 	a.UseSearch(search, SearchRadarr)
@@ -189,7 +190,7 @@ func TestADiscGoesFromTrayToRadarr(t *testing.T) {
 	if n := len(w.radarr.Imports()); n != 1 {
 		t.Errorf("Radarr got %d imports, want 1", n)
 	}
-	if _, err := os.Stat(filepath.Join(w.radarr.Library, "The Matrix_t00.mkv")); err != nil {
+	if _, err := os.Stat(filepath.Join(w.radarr.Library, "The Matrix (1999)", "The Matrix_t00.mkv")); err != nil {
 		t.Errorf("the rip isn't in the library: %v", err)
 	}
 	if entries, _ := os.ReadDir(w.staging); len(entries) != 0 {
@@ -844,7 +845,7 @@ func TestTwoDiscMovieEndToEnd(t *testing.T) {
 	if n := len(w.radarr.Imports()); n != 1 {
 		t.Fatalf("%d imports, want 1", n)
 	}
-	files, _ := filepath.Glob(filepath.Join(w.radarr.Library, "*.mkv"))
+	files, _ := filepath.Glob(filepath.Join(w.radarr.Library, "*", "*.mkv"))
 	if len(files) != 1 {
 		t.Fatalf("the library holds %v", files)
 	}

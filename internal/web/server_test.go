@@ -60,7 +60,16 @@ type fakeBackend struct {
 	part          *jobs.Part // the part the last approval gave
 	targets       []app.TargetOption
 	targetErr     error
-	search        string // MovieSearch's answer; app.SearchRadarr if empty
+	search        string       // MovieSearch's answer; app.SearchRadarr if empty
+	extrasErr     error        // why extras can't be kept
+	extras        []jobs.Extra // the extras the last approval gave
+	retriedExtras int64
+}
+
+func (f *fakeBackend) ExtrasReady(jobs.Target) error { return f.extrasErr }
+func (f *fakeBackend) RetryExtras(_ context.Context, id int64) error {
+	f.retriedExtras = id
+	return f.failNext
 }
 
 func (f *fakeBackend) MovieSearch() string { return cmp.Or(f.search, app.SearchRadarr) }
@@ -142,6 +151,7 @@ func (f *fakeBackend) Approve(_ context.Context, id int64, a jobs.Approval) erro
 		return f.failNext
 	}
 	f.approved, f.movie, f.discLangs, f.strategy, f.part, f.edition = a.Titles, a.Movie, a.Languages, a.Strategy, a.Part, a.Edition
+	f.extras = a.Extras
 	return nil
 }
 func (f *fakeBackend) SetJobs(_ context.Context, set int64) ([]*jobs.Job, error) {

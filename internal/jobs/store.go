@@ -29,6 +29,10 @@ type Store interface {
 	// SetProgress records rip progress without adding to the history. It
 	// returns ErrNotFound for an unknown job.
 	SetProgress(ctx context.Context, id int64, progress float64) error
+	// SaveExtras records how a job's extras went so far, and its Failure (a
+	// stalled extra's diagnostics), without adding to the history. Only a
+	// job in RippingExtras is changed; for any other it returns ErrConflict.
+	SaveExtras(ctx context.Context, j *Job) error
 	// Events returns a job's history, oldest first.
 	Events(ctx context.Context, id int64) ([]Event, error)
 	// RecordAttempt adds a rip attempt to the strategy history.
