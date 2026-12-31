@@ -557,15 +557,25 @@ func TestIncompleteScanErrorCountsAndBoundsMessages(t *testing.T) {
 //
 // The read counter is on, as /proc gives it on Linux, so the watchdog
 // judges stalls: output written into the backup's subfolders must count,
-// or every backup looks stalled.
+// or every backup looks stalled. The write speed shows that it does; the
+// stall limit is long, as a busy machine can pause the fake for longer than
+// fastWatchdog allows.
 func TestBackupHealthy(t *testing.T) {
 	counter := filepath.Join(t.TempDir(), "read-counter")
 	r := testRunner(t, fake.Scenario{Backup: fake.Backup{
 		Mkv:       fake.Mkv{TotalBytes: 8 * mib, ChunkDelayMs: 3, ReadCounterFile: counter},
 		Playlists: []string{"00800.mpls"}}})
 	r.readCounter = counterFileReader(counter)
+	r.Watchdog = WatchdogConfig{Interval: 20 * time.Millisecond, StartupGrace: 10 * time.Second,
+		StallAfter: 10 * time.Second, HangAfter: 20 * time.Second}
 	out := filepath.Join(t.TempDir(), "backup")
 	var progress atomic.Int32
+	var counted atomic.Bool
+	r.OnLive = func(_ string, l Live) {
+		if l.WriteRate > 0 {
+			counted.Store(true)
+		}
+	}
 
 	msgs, err := r.Backup(context.Background(), "/dev/sr0", 0, out, func(Progress) { progress.Add(1) })
 	if err != nil {
@@ -579,6 +589,9 @@ func TestBackupHealthy(t *testing.T) {
 	}
 	if progress.Load() == 0 || len(msgs) == 0 {
 		t.Errorf("%d progress lines, %d messages", progress.Load(), len(msgs))
+	}
+	if !counted.Load() {
+		t.Error("the watchdog saw no output: the backup's subfolders don't count")
 	}
 }
 
