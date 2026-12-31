@@ -57,6 +57,12 @@ func TestTimingFor(t *testing.T) {
 	if got.Elapsed != time.Minute || got.Left != 49*time.Minute {
 		t.Errorf("timed from makemkvcon's start: %+v; want 1 min in, 49 min left", got)
 	}
+	// So are extras tried again, or gone on with after a restart.
+	x := &jobs.Job{State: jobs.RippingExtras, Progress: 0.5}
+	entered := []jobs.Event{{At: now.Add(-time.Hour), To: jobs.RippingExtras}}
+	if got := timingFor(x, entered, now, now.Add(-5*time.Minute)); got.Left != 5*time.Minute {
+		t.Errorf("extras after a restart: %+v; want 5 min left", got)
+	}
 	// A start from before this attempt (an old report) is ignored.
 	if got := timingFor(j, ripFrom(6*time.Minute), now, now.Add(-time.Hour)); got.Elapsed != 6*time.Minute {
 		t.Errorf("an older start was used: %+v", got)

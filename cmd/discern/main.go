@@ -159,6 +159,7 @@ func run(log *slog.Logger) error {
 			RootFolder:     cfg.RadarrRootFolder,
 			QualityProfile: cfg.RadarrQualityProfile,
 			Staging:        importer.PathMap{Local: cfg.StagingDir, Remote: cfg.RadarrStagingDir},
+			Library:        importer.PathMap{Local: cfg.LibraryDir, Remote: cfg.RadarrRootFolder},
 		})
 		if err != nil {
 			return err
@@ -200,6 +201,7 @@ func run(log *slog.Logger) error {
 	// (decision D104), and not for a film the target already has (D105).
 	a.LibraryDir, a.StagingDir, a.SameFilesystem = cfg.LibraryDir, cfg.StagingDir, samefs.Check
 	engine.Target, engine.Has = a.Target, jobSteps.Has
+	a.ExtrasFolder = jobSteps.ExtrasFolder
 	if lib != nil {
 		lib.Naming = a.Naming
 	}

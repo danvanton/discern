@@ -246,3 +246,31 @@ func TestDeployFilesUseRealMetrics(t *testing.T) {
 		}
 	}
 }
+
+// A job with extras counts as done once, when its film is in: neither the end
+// of the extras nor trying them again counts it again. Their time is a step.
+func TestExtrasDontCountAJobTwice(t *testing.T) {
+	h := &fakeHistory{moves: []jobs.Transition{
+		{From: jobs.Importing, To: jobs.RippingExtras},
+		{From: jobs.RippingExtras, To: jobs.Done, After: 20 * time.Minute},
+		{From: jobs.Done, To: jobs.RippingExtras, After: time.Hour},
+		{From: jobs.RippingExtras, To: jobs.Done, After: 5 * time.Minute},
+		{From: jobs.Importing, To: jobs.Done},
+	}}
+	want := `
+# HELP discern_jobs_total How often a job ended done, failed or cancelled. A failed job that is retried ends again.
+# TYPE discern_jobs_total counter
+discern_jobs_total{result="cancelled"} 0
+discern_jobs_total{result="done"} 2
+discern_jobs_total{result="failed"} 0
+`
+	c := newCollector(h, fakeDrives{})
+	if err := testutil.CollectAndCompare(c, strings.NewReader(want), "discern_jobs_total"); err != nil {
+		t.Error(err)
+	}
+	for from, want := range map[jobs.State]bool{jobs.RippingExtras: true, jobs.Done: false} {
+		if finished(from, jobs.Done) != want {
+			t.Errorf("finished(%s) = %v", from, !want)
+		}
+	}
+}

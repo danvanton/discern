@@ -29,6 +29,9 @@ const (
 	WaitingForSet State = "waiting_for_set"
 	Joining       State = "joining"   // mkvmerge appends the set's parts into one file
 	Importing     State = "importing" // handing the files to Radarr or the library
+	// The film is in, and the extras chosen with it are ripped (decision
+	// D125). It holds the drive.
+	RippingExtras State = "ripping_extras"
 	Done          State = "done"
 	Failed        State = "failed"
 	Cancelled     State = "cancelled"
@@ -57,17 +60,21 @@ var transitions = map[State][]State{
 	Joining:       {Importing, Failed, Cancelled},
 	// No Cancelled: an import that has started must finish or fail, so
 	// Radarr and Discern never disagree about where the file is.
-	Importing: {Done, Failed},
+	Importing: {RippingExtras, Done, Failed},
+	// Only Done: the film is in, whatever happens to its extras. Cancel
+	// stops the extras and ends the job Done too.
+	RippingExtras: {Done},
 	// Retry resumes at the step that failed, or rescans from the start.
-	Failed:    {Detected, Ripping, BackingUp, Remuxing, Verifying, Joining, Importing, Cancelled},
-	Done:      nil,
+	Failed: {Detected, Ripping, BackingUp, Remuxing, Verifying, Joining, Importing, Cancelled},
+	// The extras that failed are tried again (decision D125).
+	Done:      {RippingExtras},
 	Cancelled: nil,
 }
 
 // AllStates returns every state, in the order a job meets them.
 func AllStates() []State {
 	return []State{Detected, Scanning, Identifying, Selecting, NeedsYou, Ripping,
-		Stalled, BackingUp, Remuxing, Verifying, WaitingForSet, Joining, Importing, Done, Failed, Cancelled}
+		Stalled, BackingUp, Remuxing, Verifying, WaitingForSet, Joining, Importing, RippingExtras, Done, Failed, Cancelled}
 }
 
 // CanMove reports whether a job may go from one state to another.
@@ -80,7 +87,7 @@ func CanMove(from, to State) bool {
 	return false
 }
 
-// Terminal states end a job: nothing more happens to it.
+// Terminal states end a job: nothing more happens to it by itself.
 func (s State) Terminal() bool { return s == Done || s == Cancelled }
 
 // Active states hold the drive: no other job may start on it. Failed is not

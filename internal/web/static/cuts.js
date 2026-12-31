@@ -3,9 +3,9 @@
 // Naming a cut picks it: typing in a cut's edition box selects that cut.
 //
 // Changing the movie keeps the choice: the movie search and its results are
-// page loads of their own, outside the approve form, so the picked title and
-// the editions are added to their addresses. The server draws the page with
-// them; nothing is saved until the rip is approved.
+// page loads of their own, outside the approve form, so the picked title,
+// the editions and the ticked extras are added to their addresses. The server
+// draws the page with them; nothing is saved until the rip is approved.
 //
 // Without this script the server still refuses an edition typed for a cut
 // that isn't the picked one.
@@ -15,7 +15,7 @@
     return;
   }
 
-  // The picked title, its edition, and the editions of the cuts shown side
+  // The picked title, if there is one yet, its edition, and the editions of the cuts shown side
   // by side: not every title's, a disc can have hundreds.
   function choice() {
     var picked = form.querySelector('input[name="title"]:checked');
@@ -28,7 +28,14 @@
         fields.push([box.name, box.value]);
       }
     });
-    return picked ? fields : [];
+    // The extras ticked, each with its name and kind.
+    form.querySelectorAll('input[name="extra"]:checked').forEach(function (box) {
+      fields.push(["extra", box.value]);
+      ["extra_name_", "extra_kind_"].forEach(function (f) {
+        fields.push([f + box.value, form.elements[f + box.value].value]);
+      });
+    });
+    return fields;
   }
 
   function sync() {
@@ -47,11 +54,11 @@
     document.querySelectorAll('.movie a[href^="/jobs/"]').forEach(function (a) {
       var url = new URL(a.href);
       Array.from(url.searchParams.keys()).forEach(function (k) {
-        if (k === "title" || k.indexOf("edition_") === 0) {
+        if (k === "title" || k.indexOf("edition_") === 0 || k.indexOf("extra") === 0) {
           url.searchParams.delete(k);
         }
       });
-      fields.forEach(function (field) { url.searchParams.set(field[0], field[1]); });
+      fields.forEach(function (field) { url.searchParams.append(field[0], field[1]); });
       a.setAttribute("href", url.pathname + url.search);
     });
   }

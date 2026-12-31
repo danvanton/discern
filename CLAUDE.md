@@ -2,7 +2,7 @@
 
 Discern watches optical drives, works out which titles on a disc are the movie, rips them with MakeMKV (`makemkvcon`, run as a subprocess) and imports them into Radarr. It is written in Go 1.27 and is a single binary with a web UI.
 
-The design, every decision (D1–D120) and the reason for each are in `docs/DESIGN.md`. Read the relevant section before changing a part. When a change alters behaviour the design describes, update the design doc in the same change. New decisions get the next D-number in the decision log (section 17), marked Proposed until the owner accepts them.
+The design, every decision (D1–D127) and the reason for each are in `docs/DESIGN.md`. Read the relevant section before changing a part. When a change alters behaviour the design describes, update the design doc in the same change. New decisions get the next D-number in the decision log (section 17), marked Proposed until the owner accepts them.
 
 ## Layout
 
@@ -17,7 +17,7 @@ The design, every decision (D1–D120) and the reason for each are in `docs/DESI
 | `internal/makemkv/install` | the first-start installer for `makemkvcon`, the key writer, and the MakeMKV pin (`pin.env`, the signed checksum file, the signing key) |
 | `internal/jobs` | job states (a transition table), the engine, and the `Store` and `Steps` interfaces it needs |
 | `internal/store` | SQLite (pure-Go driver), migrations in `migrations/*.sql` |
-| `internal/steps` | the real `jobs.Steps`: scan, check disc, select (calls `selector`), rip, backup and remux (D64-D70), verify, join a multi-disc set (D74-D81), import |
+| `internal/steps` | the real `jobs.Steps`: scan, check disc, select (calls `selector`), rip, backup and remux (D64-D70), verify, join a multi-disc set (D74-D81), import, extras (D121-D126) |
 | `internal/radarr` | Radarr v3 API client; `radarrtest` is an in-memory fake Radarr |
 | `internal/importer` | the import targets: Radarr's import flow and the staging `PathMap`; the Library target's naming and move (D96-D107) |
 | `internal/samefs` | whether staging and the library share a filesystem (D101) |

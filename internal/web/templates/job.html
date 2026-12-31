@@ -92,10 +92,17 @@
     <div><dt>Writing</dt><dd>{{rate .WriteRate}}</dd></div>
     <div><dt>Watchdog</dt><dd class="verdict {{.Verdict}}">{{.Verdict}}</dd></div>
     {{end}}
-    {{if and (not .Card.Live) (not (remuxing .Job.State))}}
+    {{if and (not .Card.Live) (not (remuxing .Job.State)) (not (onExtras .Job.State))}}
     <div><dt>Speed</dt><dd class="muted">measuring</dd></div>
     {{end}}
   </dl>
+  {{end}}
+  {{with .Extras}}
+  <div class="set">
+    <p class="field">Extras</p>
+    <ul class="set-parts extras">{{range .}}<li>{{.Name}} <span class="muted small">{{.Kind}}</span> · <span class="extra-state {{.Class}}">{{.State}}</span></li>
+    {{end}}</ul>
+  </div>
   {{end}}
   {{if failed .Job.State}}{{with explain .Job}}
   <div class="failure">
@@ -125,6 +132,12 @@
     {{if and (eq (print .Job.FailedIn) "ripping") (remuxable .Job)}}
     <form method="post" action="/jobs/{{.Job.ID}}/retry-backup"><button type="submit">Rip with backup + remux</button></form>
     {{end}}
+    {{end}}
+    {{if .RetryExtras}}
+    <form method="post" action="/jobs/{{.Job.ID}}/retry-extras"><button type="submit">Try the failed extras again</button></form>
+    {{end}}
+    {{if onExtras .Job.State}}
+    <form method="post" action="/jobs/{{.Job.ID}}/cancel"><button type="submit" title="The film and the extras kept so far stay">Stop the extras</button></form>
     {{end}}
     {{if or (cancellable .Job.State) (failed .Job.State)}}
     <form method="post" action="/jobs/{{.Job.ID}}/cancel"><button type="submit" class="danger"{{if .Job.Part}} title="Cancels every disc of the set and deletes their files"{{end}}>{{if .Job.Part}}Cancel the set{{else}}Cancel job{{end}}</button></form>
@@ -192,9 +205,14 @@
 
   {{with $rv.TargetProblem}}<p class="alert" role="alert">Nothing can be approved now: {{sentence .}} Check the Settings page.</p>
   {{else}}<p class="muted small target">Goes into {{if eq (print $rv.Target) "library"}}your library folder{{else}}Radarr{{end}} (<a href="/settings">change</a>).</p>{{end}}
+  <p class="small" data-extras-count role="status"></p>
   {{if eq (print .Job.Strategy) "backup"}}<button type="submit" name="strategy" value="direct" class="primary">Rip directly</button>
   {{else}}<button type="submit" class="primary">Rip and import</button>{{end}}
 
+  {{with $rv.Extras}}
+  {{if .Problem}}<p class="muted small">Extras can't be kept: {{sentence .Problem}}</p>
+  {{else if .Named}}<p class="small tick-extras"><span>TheDiscDB names {{.Named}} extra{{if gt .Named 1}}s{{end}} on this disc, {{bytes .Bytes}}.</span> <button type="button" data-tick-extras hidden>Tick {{if gt .Named 1}}all {{.Named}}{{else}}it{{end}}</button></p>{{end}}
+  {{end}}
   {{with $rv.Groups.Cuts}}
   <details class="group row" open><summary>Possible other cuts <span class="row-value">{{len .}}</span></summary>
     <p class="muted small">Nearly as long as the title above: perhaps another cut of the movie.</p>
@@ -218,7 +236,7 @@
       <label>Part <input type="number" name="part" min="1" max="9"{{if .Number}} value="{{.Number}}"{{end}}></label>
       <label>of <input type="number" name="parts" min="2" max="9" value="{{.Of}}"></label>
     </fieldset>
-    <p class="muted small">Discern keeps each part until every disc is ripped, joins them into one file, then imports it. Pick the title that is the part on this disc.</p>
+    <p class="muted small">Extras can't be kept from such a disc yet. Discern keeps each part until every disc is ripped, joins them into one file, then imports it. Pick the title that is the part on this disc.</p>
   </details>
   {{end}}
 
@@ -228,7 +246,7 @@
     <summary>Languages <span class="row-value">{{if $rv.Langs.On}}chosen for this disc{{else if $rv.Langs.Unreadable}}see above{{else}}{{$rv.Langs.Summary}}{{end}}</span></summary>
     {{if not $rv.Langs.Unreadable}}<p class="muted small">From Settings: {{$rv.Langs.Summary}}.</p>{{end}}
     <p><label><input type="checkbox" name="disc_langs" value="on" id="disc-langs"{{if $rv.Langs.On}} checked{{end}}> Choose languages for this disc</label></p>
-    <p class="muted small">The choice applies to the title you pick.</p>
+    <p class="muted small">The choice applies to the title you pick, and to its extras. An extra with no audio in these languages keeps its own.</p>
     <fieldset class="disc-only" data-enabled-by="disc-langs">
       <legend class="visually-hidden">This disc's languages</legend>
       {{if $rv.Langs.Audio}}
@@ -260,6 +278,7 @@
 </div>
 <script src="/static/toggle.js" defer></script>
 <script src="/static/cuts.js" defer></script>
+<script src="/static/extras.js" defer></script>
 {{end}}
 
 {{/* The review page's movie: the one chosen here, or the job's, or a note
@@ -353,8 +372,9 @@
 {{end}}
 
 {{/* One title on the review page: a big button to pick it, its length, size
-     and picture, and its languages. One title per disc is ripped (D113), so
-     every row on the page is in one group of radio buttons. */}}
+     and picture, and its languages. One title per disc is the film (D113),
+     so every row on the page is in one group of radio buttons. A title that
+     isn't it can be kept as an extra (D123), with its name and kind. */}}
 {{define "titlerow"}}
 <div class="title-item">
 <label class="title-row{{if .Chosen}} chosen{{end}}">
@@ -366,5 +386,15 @@
   </span>
 </label>
 {{if .CanEdit}}{{template "edition" .}}{{end}}
+{{with .Extra}}
+<div class="extra-pick">
+  <label><input type="checkbox" name="extra" value="{{.Title}}"{{if .On}} checked{{end}}{{if .Named}} data-named{{end}}> Keep as an extra<span class="visually-hidden">: title {{.Title}}</span></label>
+  {{with .Repeat}}<p class="muted small">{{.}}</p>{{end}}
+  <div class="extra-fields">
+    <input name="{{.NameField}}" aria-label="Name of title {{.Title}}" maxlength="200" value="{{.Name}}" placeholder="Name it" autocomplete="off">
+    <select name="{{.KindField}}" aria-label="Kind of title {{.Title}}">{{$kind := .Kind}}{{range extraKinds}}<option{{if eq . $kind}} selected{{end}}>{{.}}</option>{{end}}</select>
+  </div>
+</div>
+{{end}}
 </div>
 {{end}}

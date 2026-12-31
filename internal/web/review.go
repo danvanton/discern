@@ -47,6 +47,8 @@ type review struct {
 	DiscDBAgrees bool
 	// Part is the "Part _ of _" control (decision D75).
 	Part partForm
+	// Extras says what can be kept beside the film (decisions D121-D124).
+	Extras extrasView
 	// Target is where the rip will go once approved (decision D104), or
 	// TargetProblem why no target can take it now.
 	Target        jobs.Target
@@ -88,6 +90,9 @@ type titleRow struct {
 	// to the film's listed runtime (decision D109).
 	Longer  time.Duration
 	Nearest bool
+
+	// Extra is the row's "Keep as an extra"; nil for a title that can't be.
+	Extra *extraPick
 }
 
 // EditionField is the name of the row's edition box in the form.
@@ -494,6 +499,13 @@ func (s *server) reviewFor(ctx context.Context, j *jobs.Job, pick int, q string,
 	}
 	rv.Part = partFormFor(j, movie)
 	rv.Groups = groupTitles(j, movie)
+	if rv.TargetProblem == "" { // else the page says that alone
+		if err := s.b.ExtrasReady(rv.Target); err != nil {
+			rv.Extras.Problem = err.Error()
+		} else {
+			rv.Extras = rv.Groups.offerExtras(j)
+		}
+	}
 	if q = strings.TrimSpace(q); q != "" {
 		rv.Search = &search{Query: q}
 		found, err := s.b.SearchMovies(ctx, q)

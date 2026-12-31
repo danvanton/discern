@@ -65,7 +65,7 @@ const (
 // it can take minutes, which would inflate the estimate for the whole rip.
 func timingFor(j *jobs.Job, events []jobs.Event, now, ripStart time.Time) timing {
 	switch j.State {
-	case jobs.Scanning, jobs.Ripping, jobs.BackingUp, jobs.Remuxing, jobs.Verifying, jobs.Joining, jobs.Importing:
+	case jobs.Scanning, jobs.Ripping, jobs.BackingUp, jobs.Remuxing, jobs.Verifying, jobs.Joining, jobs.Importing, jobs.RippingExtras:
 	default:
 		return timing{}
 	}
@@ -73,7 +73,7 @@ func timingFor(j *jobs.Job, events []jobs.Event, now, ripStart time.Time) timing
 	if !ok {
 		return timing{}
 	}
-	if (j.State == jobs.Ripping || j.State == jobs.BackingUp) && ripStart.After(start) {
+	if (j.State == jobs.Ripping || j.State == jobs.BackingUp || j.State == jobs.RippingExtras) && ripStart.After(start) {
 		start = ripStart
 	}
 	t := timing{Running: true, Elapsed: max(now.Sub(start), 0)}
@@ -137,7 +137,8 @@ var stepList = []struct {
 	// A part of a set waits for the other discs, and the last joins them,
 	// after its check (decisions D76, D81).
 	{"Check the rip", []jobs.State{jobs.Verifying, jobs.WaitingForSet, jobs.Joining}, jobs.Verifying},
-	{"Import", []jobs.State{jobs.Importing}, jobs.Importing}, // named by the job's target
+	{"Import", []jobs.State{jobs.Importing}, jobs.Importing},         // named by the job's target
+	{"Extras", []jobs.State{jobs.RippingExtras}, jobs.RippingExtras}, // only for a job with extras
 }
 
 // stepsFor lists the steps, marking the current one, or the one that
@@ -169,6 +170,9 @@ func stepsFor(j *jobs.Job, events []jobs.Event, now time.Time) []step {
 	}
 	var out []step
 	for i, s := range stepList {
+		if s.timed == jobs.RippingExtras && len(j.Extras) == 0 {
+			continue
+		}
 		st := step{Name: s.name, State: "next"}
 		if s.timed == jobs.Importing {
 			st.Name = importStep(j.Target)
@@ -232,7 +236,7 @@ func (s *server) cardFor(ctx context.Context, j *jobs.Job, events []jobs.Event, 
 	}
 	var ripStart time.Time
 	// makemkvcon's speeds, for a rip or a backup; mkvmerge reports none.
-	if j.State == jobs.Ripping || j.State == jobs.BackingUp {
+	if j.State == jobs.Ripping || j.State == jobs.BackingUp || j.State == jobs.RippingExtras {
 		if l, ok := s.b.Live(j.Drive); ok {
 			c.Live = &l
 			ripStart = l.Started

@@ -29,6 +29,9 @@ type RadarrConfig struct {
 	QualityProfile string
 	// Staging maps Discern's staging folder to Radarr's view of it.
 	Staging PathMap
+	// Library maps Discern's library folder to RootFolder, to put extras in
+	// a film's folder (decision D121); without a Local folder it can't.
+	Library PathMap
 	// CommandTimeout bounds one import from start to verified. Moving a
 	// file is a rename when staging and library share a filesystem (the
 	// design requires it), but Radarr may be busy with other work.

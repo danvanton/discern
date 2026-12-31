@@ -100,50 +100,64 @@ func (l *Library) Import(ctx context.Context, j *jobs.Job, dir string) error {
 	} else if has != "" {
 		return &InLibraryError{Movie: *j.Movie, Folder: has}
 	}
-	staged, err := os.Stat(files[0])
+	// The film's folder may exist without a video in it (a copy moved out by
+	// hand, say).
+	if err := realFolder(folder); err != nil {
+		return err
+	}
+	size, err := moveFile(files[0], final)
 	if err != nil {
 		return err
 	}
+	if l.Log != nil {
+		l.Log.Info("moved into the library", "job", j.ID, "file", final, "bytes", size)
+	}
+	return nil
+}
 
-	// The film's folder may exist without a video in it (a copy moved out
-	// by hand, say), but it must be a real folder: a link could point the
-	// rename outside the library.
-	switch fi, err := os.Lstat(folder); {
+// realFolder makes dir if it isn't there. If it is, it must be a real
+// folder: a link could point a rename outside the library.
+func realFolder(dir string) error {
+	switch fi, err := os.Lstat(dir); {
 	case errors.Is(err, os.ErrNotExist):
-		if err := os.Mkdir(folder, 0o755); err != nil {
-			return err
-		}
+		return os.Mkdir(dir, 0o755)
 	case err != nil:
 		return err
 	case !fi.IsDir():
-		return fmt.Errorf("%s is in the way: it isn't a folder; nothing was changed", folder)
+		return fmt.Errorf("%s is in the way: it isn't a folder; nothing was changed", dir)
 	}
-	// Has found no video in the folder, but check the exact name again just
-	// before the rename, which would replace a file on Linux.
+	return nil
+}
+
+// moveFile moves a rip from staging to final, whose folder exists, by one
+// rename, and checks it is there with the size it had, which it returns. It
+// refuses to replace a file: it looks just before the rename, which would
+// replace one on Linux.
+func moveFile(src, final string) (int64, error) {
+	staged, err := os.Stat(src)
+	if err != nil {
+		return 0, err
+	}
 	if _, err := os.Lstat(final); !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%s is already in the library; nothing was changed", final)
+		return 0, fmt.Errorf("%s is already in the library; nothing was changed", final)
 	}
-	if err := os.Rename(files[0], final); err != nil {
+	if err := os.Rename(src, final); err != nil {
 		var le *os.LinkError
 		if errors.As(err, &le) && crossDevice(le.Err) {
-			return fmt.Errorf("staging and the library are on different filesystems, so the rip can't be moved by a rename (decision D101); nothing was copied: %w", err)
+			return 0, fmt.Errorf("staging and the library are on different filesystems, so the rip can't be moved by a rename (decision D101); nothing was copied: %w", err)
 		}
-		return err
+		return 0, err
 	}
-	syncDir(folder)
-	syncDir(dir)
-
+	syncDir(filepath.Dir(final))
+	syncDir(filepath.Dir(src))
 	fi, err := os.Stat(final)
 	switch {
 	case err != nil:
-		return fmt.Errorf("the film isn't where it was moved: %w", err)
+		return 0, fmt.Errorf("the file isn't where it was moved: %w", err)
 	case fi.Size() != staged.Size():
-		return fmt.Errorf("%s is %d bytes in the library but was %d in staging", final, fi.Size(), staged.Size())
+		return 0, fmt.Errorf("%s is %d bytes in the library but was %d in staging", final, fi.Size(), staged.Size())
 	}
-	if l.Log != nil {
-		l.Log.Info("moved into the library", "job", j.ID, "file", final, "bytes", fi.Size())
-	}
-	return nil
+	return fi.Size(), nil
 }
 
 // Has returns the library's folder that already holds the film, or "" when

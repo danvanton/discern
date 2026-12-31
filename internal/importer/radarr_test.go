@@ -615,7 +615,7 @@ func TestImportSetsTheEdition(t *testing.T) {
 		t.Errorf("the file's record is %v", f)
 	}
 	want := "The Matrix (1999) {edition-DIRECTOR'S CUT}.mkv" // in Radarr's own capitals
-	if f["relativePath"] != want || !exists(filepath.Join(s.fake.Library, want)) {
+	if f["relativePath"] != want || !exists(filepath.Join(s.fake.Library, "The Matrix (1999)", want)) {
 		t.Errorf("the file is named %v", f["relativePath"])
 	}
 	if n := len(s.fake.Renames()); n != 1 {

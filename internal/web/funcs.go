@@ -23,14 +23,17 @@ var funcs = template.FuncMap{
 	// The names the edition boxes suggest.
 	"editions": func() []string { return editions },
 	"has":      slices.Contains[[]string, string],
-	"bytes":    format.Bytes,
-	"pct":      func(p float64) int { return int(p*100 + 0.5) },
-	"arc":      discArc,
-	"ago":      ago,
-	"when":     func(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") },
-	"date":     func(t time.Time) string { return t.Local().Format("2 Jan 2006") },
-	"label":    stateLabel,
-	"kind":     stateKind,
+	// The kinds of extra, and whether a job is ripping its extras.
+	"extraKinds": jobs.ExtraKinds,
+	"onExtras":   func(s jobs.State) bool { return s == jobs.RippingExtras },
+	"bytes":      format.Bytes,
+	"pct":        func(p float64) int { return int(p*100 + 0.5) },
+	"arc":        discArc,
+	"ago":        ago,
+	"when":       func(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") },
+	"date":       func(t time.Time) string { return t.Local().Format("2 Jan 2006") },
+	"label":      stateLabel,
+	"kind":       stateKind,
 
 	// The selector's reasons, and TheDiscDB's classes (decision D43).
 	"sentence":  sentence,
@@ -177,11 +180,11 @@ func doing(j *jobs.Job) string {
 			return "Moving into the library"
 		}
 		return "Importing to Radarr"
-	case jobs.Done:
+	case jobs.RippingExtras, jobs.Done:
 		if j.Target == jobs.TargetLibrary {
-			return "In the library"
+			return "In the library" + extrasDoing(j)
 		}
-		return "In Radarr"
+		return "In Radarr" + extrasDoing(j)
 	case jobs.Failed:
 		return "Failed"
 	case jobs.Cancelled:
@@ -226,13 +229,13 @@ func stateLabel(s jobs.State) string {
 	case jobs.BackingUp:
 		return "Backing up"
 	}
-	return strings.ToUpper(string(s)[:1]) + string(s)[1:]
+	return strings.ToUpper(string(s)[:1]) + strings.ReplaceAll(string(s)[1:], "_", " ")
 }
 
 // copying reports whether s is a step that writes the movie, timed with a
-// progress bar: a rip, a backup and its remux, or a set's join.
+// progress bar: a rip, a backup and its remux, a set's join, or the extras.
 func copying(s jobs.State) bool {
-	return s == jobs.Ripping || s == jobs.BackingUp || s == jobs.Remuxing || s == jobs.Joining
+	return s == jobs.Ripping || s == jobs.BackingUp || s == jobs.Remuxing || s == jobs.Joining || s == jobs.RippingExtras
 }
 
 // remuxable reports whether j's disc can take the Backup + remux route: its

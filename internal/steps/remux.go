@@ -73,7 +73,8 @@ func (s *Steps) Fallback(_ context.Context, j *jobs.Job, dir string) error {
 
 // room checks that the staging filesystem holding dir has the space a
 // backup needs (decision D68): the largest the disc could be, since backup
-// copies all of it, plus the chosen titles' MKVs and a margin. It returns
+// copies all of it, plus the chosen titles' MKVs, the extras' and a margin
+// (the backup stays until the extras are made from it). It returns
 // an error wrapping jobs.ErrNoRoom that says how much is missing.
 func (s *Steps) room(j *jobs.Job, dir string) error {
 	need := backupNeeds(j)
@@ -112,7 +113,7 @@ func backupNeeds(j *jobs.Job) int64 {
 				need = uhdBound + backupMargin
 			}
 		}
-		if slices.Contains(j.Titles, t.Index) {
+		if slices.Contains(j.Titles, t.Index) || slices.ContainsFunc(j.Extras, func(x jobs.Extra) bool { return x.Title == t.Index }) {
 			need += t.SizeBytes
 		}
 	}

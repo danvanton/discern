@@ -49,6 +49,9 @@ type App struct {
 	// (samefs.Check; tests replace it).
 	LibraryDir, StagingDir string
 	SameFilesystem         func(a, b string) (bool, error)
+	// ExtrasFolder says why a film's extras couldn't go beside it, asked
+	// before the rip (steps.ExtrasFolder; nil asks nobody).
+	ExtrasFolder func(context.Context, jobs.Target, jobs.Movie) error
 	// When the library check last passed; kept a minute (libraryReady).
 	libMu sync.Mutex
 	libOK time.Time
@@ -157,6 +160,9 @@ func (a *App) start(id int64) {
 				a.log.Warn("not ejecting: the settings can't be read", "drive", j.Drive, "err", err)
 			case !st.Eject:
 				// Off on the Settings page: the tray stays shut.
+			case j.FailedExtras() > 0:
+				// They can only be tried again while the disc is in (D125).
+				a.log.Info("not ejecting: some extras failed and can be tried again", "job", j.ID, "drive", j.Drive, "failed", j.FailedExtras())
 			default:
 				if err := a.Eject(j.Drive); err != nil {
 					a.log.Warn("eject failed", "drive", j.Drive, "err", err)
@@ -345,6 +351,9 @@ func (a *App) Approve(ctx context.Context, id int64, ap jobs.Approval) error {
 			return err
 		}
 	}
+	if err := a.checkExtras(ctx, id, ap.Movie, ap.Extras); err != nil {
+		return err
+	}
 	if err := a.engine.Approve(ctx, id, ap); err != nil {
 		return err
 	}
@@ -367,6 +376,15 @@ func (a *App) Retry(ctx context.Context, id int64) error {
 // remux strategy (decision D69).
 func (a *App) RetryWithBackup(ctx context.Context, id int64) error {
 	if err := a.engine.RetryWithBackup(ctx, id); err != nil {
+		return err
+	}
+	a.start(id)
+	return nil
+}
+
+// RetryExtras tries a finished job's failed extras again (decision D125).
+func (a *App) RetryExtras(ctx context.Context, id int64) error {
+	if err := a.engine.RetryExtras(ctx, id); err != nil {
 		return err
 	}
 	a.start(id)

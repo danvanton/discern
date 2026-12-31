@@ -62,6 +62,11 @@ type Backend interface {
 	// RetryWithBackup rips a job that failed ripping again with Backup +
 	// remux (D69).
 	RetryWithBackup(ctx context.Context, id int64) error
+	// ExtrasReady says why extras can't be kept beside a film imported into
+	// t, or nil (D121); RetryExtras tries a finished job's failed ones
+	// again (D125).
+	ExtrasReady(t jobs.Target) error
+	RetryExtras(ctx context.Context, id int64) error
 	SearchMovies(ctx context.Context, term string) ([]jobs.Movie, error)
 	Retry(ctx context.Context, id int64) error
 	Cancel(ctx context.Context, id int64) error
@@ -163,6 +168,7 @@ func New(b Backend, opt Options) (http.Handler, error) {
 	mux.HandleFunc("POST /jobs/{id}/approve", s.approve)
 	mux.HandleFunc("POST /jobs/{id}/retry", s.action(b.Retry))
 	mux.HandleFunc("POST /jobs/{id}/retry-backup", s.action(b.RetryWithBackup))
+	mux.HandleFunc("POST /jobs/{id}/retry-extras", s.action(b.RetryExtras))
 	mux.HandleFunc("POST /jobs/{id}/cancel", s.action(b.Cancel))
 	mux.HandleFunc("POST /drives/scan", s.scanDrive)
 	mux.HandleFunc("GET /settings", s.settingsPage)
@@ -459,6 +465,10 @@ type jobData struct {
 	// Set lists the discs of the job's set, part 1 first, when it is a
 	// part of a split movie (D76); Job is nil for a part not ripped yet.
 	Set []setRow
+	// Extras lists what is kept beside the film, and RetryExtras offers to
+	// try the failed ones again.
+	Extras      []extraLine
+	RetryExtras bool
 }
 
 type setRow struct {
@@ -477,7 +487,8 @@ func (s *server) jobView(ctx context.Context, j *jobs.Job) (jobData, error) {
 	if err != nil {
 		return jobData{}, err
 	}
-	d := jobData{chrome: s.chrome(), Job: j, Card: c, Steps: stepsFor(j, events, now), Events: events}
+	d := jobData{chrome: s.chrome(), Job: j, Card: c, Steps: stepsFor(j, events, now), Events: events,
+		Extras: extraLines(j), RetryExtras: canRetryExtras(j, s.b.DriveState(j.Drive))}
 	if j.Part != nil {
 		parts, err := s.b.SetJobs(ctx, j.Part.Set)
 		if err != nil {
@@ -544,15 +555,21 @@ func (s *server) showJob(w http.ResponseWriter, r *http.Request, status int, msg
 			// languages and movie, not the saved job's.
 			form := *j
 			form.Titles, form.Languages = postedTitles(r.PostForm), discLanguages(r.PostForm)
+			form.Extras, _ = postedExtras(r.PostForm, form.Titles) // a bad number was refused already
 			shown, pick = &form, r.PostForm.Get("tmdb_id")
 			name, year = r.PostForm.Get("movie_name"), r.PostForm.Get("movie_year")
 		}
-		// A search or a pick carries the title and editions chosen so far
-		// (cuts.js), so changing the movie doesn't change the cut.
-		carried := r.Method == http.MethodGet && r.URL.Query().Has("title") && fromThisSite(r)
+		// A search or a pick carries the title, editions and extras chosen so
+		// far (cuts.js), so changing the movie doesn't change them. The
+		// extras can be ticked before a title is picked.
+		sent := r.URL.Query()
+		carried := r.Method == http.MethodGet && (sent.Has("title") || sent.Has("extra")) && fromThisSite(r)
 		if carried {
 			form := *j
-			form.Titles = postedTitles(r.URL.Query())
+			if sent.Has("title") {
+				form.Titles = postedTitles(sent)
+			}
+			form.Extras, _ = postedExtras(sent, form.Titles)
 			shown = &form
 		}
 		id, _ := strconv.Atoi(strings.TrimSpace(pick))
@@ -571,9 +588,11 @@ func (s *server) showJob(w http.ResponseWriter, r *http.Request, status int, msg
 		if r.Method == http.MethodPost {
 			d.Review.Part = postedPartForm(r.PostForm)
 			d.Review.Groups.setEditions(r.PostForm)
+			d.Review.Groups.setExtras(r.PostForm)
 		}
 		if carried {
-			d.Review.Groups.setEditions(r.URL.Query())
+			d.Review.Groups.setEditions(sent)
+			d.Review.Groups.setExtras(sent)
 		}
 		if d.Error == "" {
 			d.Error = problem
@@ -726,7 +745,12 @@ func (s *server) approve(w http.ResponseWriter, r *http.Request) {
 		s.showJob(w, r, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	a := jobs.Approval{Titles: titles, Movie: movie, Languages: discLanguages(r.PostForm), Strategy: strategy, Part: part}
+	extras, err := postedExtras(r.PostForm, titles)
+	if err != nil {
+		s.showJob(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	a := jobs.Approval{Titles: titles, Movie: movie, Languages: discLanguages(r.PostForm), Strategy: strategy, Part: part, Extras: extras}
 	if len(titles) == 1 {
 		a.Edition = r.PostForm.Get(editionField(titles[0]))
 		if other, ok := strayEdition(j, titles[0], r.PostForm); ok {

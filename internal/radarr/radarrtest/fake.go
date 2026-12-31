@@ -27,7 +27,7 @@ type Server struct {
 	APIKey  string
 	Local   string // the staging folder as Discern sees it
 	Remote  string // the same folder as Radarr sees it
-	Library string // where imported files go
+	Library string // the root folder as Discern sees it; each movie has a folder in it
 
 	mu         sync.Mutex
 	b          Behaviour
@@ -181,7 +181,8 @@ func (s *Server) LookupTerms() []string {
 func (s *Server) AddLibraryMovie(tmdbID int, title string, year int, hasFile bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m := map[string]any{"id": s.nextID, "tmdbId": tmdbID, "title": title, "year": year, "hasFile": hasFile}
+	m := map[string]any{"id": s.nextID, "tmdbId": tmdbID, "title": title, "year": year, "hasFile": hasFile,
+		"path": moviePath("/movies", title, year)}
 	if hasFile {
 		m["movieFile"] = map[string]any{"id": fileID(s.nextID), "relativePath": title + ".mkv", "dateAdded": "2020-01-01T00:00:00Z",
 			"quality": qualityModel("Remux-1080p"), "edition": "", "indexerFlags": 0}
@@ -381,9 +382,23 @@ func (s *Server) addMovie(w http.ResponseWriter, r *http.Request) {
 	tmdb, _ := body["tmdbId"].(float64)
 	year, _ := body["year"].(float64)
 	m := map[string]any{"id": s.nextID, "tmdbId": int(tmdb), "title": body["title"], "year": int(year), "hasFile": false}
+	root, _ := body["rootFolderPath"].(string)
+	m["path"] = moviePath(root, body["title"], int(year))
 	s.nextID++
 	s.movies = append(s.movies, m)
 	writeJSON(w, m)
+}
+
+// moviePath is a movie's folder as Radarr sees it, "/movies/Alien (1979)".
+func moviePath(root string, title any, year int) string {
+	name := strings.NewReplacer(":", "", "/", "").Replace(fmt.Sprint(title))
+	return path.Join(root, fmt.Sprintf("%s (%d)", name, year))
+}
+
+// folder is the movie's folder on disk.
+func (s *Server) folder(m map[string]any) string {
+	p, _ := m["path"].(string)
+	return filepath.Join(s.Library, path.Base(p))
 }
 
 func (s *Server) doLookup(w http.ResponseWriter, r *http.Request) {
@@ -517,7 +532,7 @@ func (s *Server) runRename(body map[string]any) {
 		}
 		name += ".mkv"
 		if old, _ := f["relativePath"].(string); old != name {
-			if err := os.Rename(filepath.Join(s.Library, old), filepath.Join(s.Library, name)); err != nil {
+			if err := os.Rename(filepath.Join(s.folder(m), old), filepath.Join(s.folder(m), name)); err != nil {
 				s.errs = append(s.errs, fmt.Errorf("renaming %s: %w", old, err))
 			}
 		}
@@ -555,8 +570,9 @@ func (s *Server) runImport(body map[string]any) {
 			if m["id"] != int(id) {
 				continue
 			}
-			dst := filepath.Join(s.Library, path.Base(p))
+			dst := filepath.Join(s.folder(m), path.Base(p))
 			if !s.b.KeepFile {
+				os.MkdirAll(s.folder(m), 0o755)
 				if err := os.Rename(s.toLocal(p), dst); err != nil {
 					s.errs = append(s.errs, fmt.Errorf("moving %s: %w", p, err))
 				}

@@ -58,6 +58,15 @@ type Steps interface {
 	// error wrapping ErrNoRoom when staging is short of space, and when the
 	// joined file isn't as long as the parts together.
 	Join(ctx context.Context, j *Job, partDirs []string, out string, progress func(float64)) error
+
+	// Extra keeps one extra of j, whose film is imported (decisions
+	// D121-D126): it rips the title into dir, which the engine has just
+	// removed, from the backup in backupDir, making that first if it isn't
+	// there, or, with "", from the disc; then checks the file and moves it
+	// into the film's folder. ErrExtraThere
+	// says the folder has it already, and AllExtras wraps an error that
+	// every other extra would meet too.
+	Extra(ctx context.Context, j *Job, x Extra, backupDir, dir string, progress func(float64)) error
 }
 
 // backupFolder is the backup's folder inside a job's staging folder.
@@ -247,7 +256,7 @@ func (e *Engine) step(ctx context.Context, j *Job) error {
 		dir := e.StagingDir(j.ID)
 		// Start from an empty folder every time: whatever a crashed attempt
 		// left is never trusted. This is what makes the step safe to rerun.
-		if err := os.RemoveAll(dir); err != nil {
+		if err := e.clearStaging(j.ID); err != nil {
 			return e.fail(ctx, j, "clear staging", err)
 		}
 		if err := e.steps.Rip(ctx, j, dir, e.progressWriter(j.ID)); err != nil {
@@ -295,7 +304,7 @@ func (e *Engine) step(ctx context.Context, j *Job) error {
 		dir := e.StagingDir(j.ID)
 		// Empty, as for a rip: a stalled rip's partial file, or a crashed
 		// backup, is never trusted.
-		if err := os.RemoveAll(dir); err != nil {
+		if err := e.clearStaging(j.ID); err != nil {
 			return e.fail(ctx, j, "clear staging", err)
 		}
 		if err := e.steps.Backup(ctx, j, filepath.Join(dir, backupFolder), e.progressWriter(j.ID)); err != nil {
@@ -337,9 +346,9 @@ func (e *Engine) step(ctx context.Context, j *Job) error {
 			return e.fail(ctx, j, "verify", err)
 		}
 		// A backup is up to 100 GB: it goes once its MKVs are verified, not
-		// after the import.
-		if err := os.RemoveAll(filepath.Join(e.StagingDir(j.ID), backupFolder)); err != nil {
-			e.log.Warn("removing the backup", "job", j.ID, "err", err)
+		// after the import, unless extras are still to be made from it.
+		if err := e.keepBackup(j); err != nil {
+			return e.fail(ctx, j, "verify", fmt.Errorf("moving the backup aside for the extras: %w", err))
 		}
 		if j.Part != nil {
 			// A part waits for the rest of its set, then the last to arrive
@@ -423,6 +432,10 @@ func (e *Engine) step(ctx context.Context, j *Job) error {
 		} else if note != "" {
 			j.Note = note
 		}
+		if len(j.Extras) > 0 {
+			// The film is in; now its extras (decision D125).
+			return e.move(ictx, j, RippingExtras, note)
+		}
 		if err := e.move(ictx, j, Done, note); err != nil {
 			return err
 		}
@@ -431,6 +444,9 @@ func (e *Engine) step(ctx context.Context, j *Job) error {
 			e.finishSet(ictx, j)
 		}
 		return nil
+
+	case RippingExtras:
+		return e.ripExtras(ctx, j)
 	}
 	return fmt.Errorf("job %d: no step for state %s", j.ID, j.State)
 }
@@ -488,6 +504,9 @@ type Approval struct {
 	// already has: a part back in NeedsYou (a backup short of room) stays
 	// in its set.
 	Part *Part
+	// Extras are the titles to keep beside the film (decisions D121-D124);
+	// their results are ignored. A disc of a set can't give any yet.
+	Extras []Extra
 }
 
 // Approve is the user's answer in NeedsYou: rip this title.
@@ -518,6 +537,9 @@ func (e *Engine) Approve(ctx context.Context, id int64, a Approval) error {
 	if err := CheckEdition(edition); err != nil {
 		return err
 	}
+	if err := checkExtras(j.Disc, titles[0], a.Extras); err != nil {
+		return err
+	}
 	if movie != nil {
 		if err := movie.Validate(); err != nil {
 			return err
@@ -542,6 +564,11 @@ func (e *Engine) Approve(ctx context.Context, id int64, a Approval) error {
 		if why != "" {
 			return targetHasError(why)
 		}
+	}
+	// The set's film is imported once its last disc is in, when this one is
+	// long out of the drive.
+	if len(a.Extras) > 0 && ((part == nil && j.Part != nil) || (part != nil && *part != (Part{}))) {
+		return errors.New("extras can't be kept from a disc of a movie split across discs yet: untick them, or untick that the disc is a part")
 	}
 	j.Target = target
 	opened := int64(0) // a set this approval started, closed again if it fails
@@ -576,6 +603,10 @@ func (e *Engine) Approve(ctx context.Context, id int64, a Approval) error {
 		sel.Agreed = &agreed
 	}
 	j.Titles, j.Note, j.Languages, j.Strategy = slices.Clone(titles), "", a.Languages, a.Strategy
+	j.Extras = nil
+	for _, x := range a.Extras {
+		j.Extras = append(j.Extras, Extra{Title: x.Title, Name: strings.TrimSpace(x.Name), Kind: x.Kind})
+	}
 	into := "Radarr"
 	if j.Target == TargetLibrary {
 		into = "the library"
@@ -590,6 +621,12 @@ func (e *Engine) Approve(ctx context.Context, id int64, a Approval) error {
 	}
 	if a.Strategy == Backup {
 		note += " with backup + remux"
+	}
+	switch n := len(j.Extras); {
+	case n == 1:
+		note += ", and 1 extra"
+	case n > 1:
+		note += fmt.Sprintf(", and %d extras", n)
 	}
 	return e.dropSet(ctx, opened, e.move(ctx, j, Ripping, note))
 }
@@ -675,7 +712,7 @@ func (e *Engine) Retry(ctx context.Context, id int64) error {
 		// A fresh scan may find another disc: everything the approval chose
 		// is chosen again. A target left here would tell the review page
 		// that its edition was answered too.
-		j.Strategy, j.Part, j.Target, j.Edition = Unset, nil, "", ""
+		j.Strategy, j.Part, j.Target, j.Edition, j.Extras = Unset, nil, "", "", nil
 	}
 	j.FailedIn, j.Note, j.Failure = "", "", keepBundle(j.Failure)
 	return e.move(ctx, j, to, "retry")
@@ -698,7 +735,8 @@ func (e *Engine) RetryWithBackup(ctx context.Context, id int64) error {
 
 // Cancel stops a job. If it is running, its step is interrupted first (an
 // import is the exception: it finishes, and the job ends up Done). The
-// staging folder is removed.
+// staging folder is removed. A job on its extras stops there and ends Done:
+// its film is imported (decision D125).
 //
 // Cancel takes the job's run slot for itself while it works, so a Run that
 // starts at the same moment gets ErrRunning instead of starting a step on a
@@ -817,6 +855,13 @@ func (e *Engine) cancelIdle(ctx context.Context, id int64, reason string) error 
 	}
 	if j.State.Terminal() {
 		return fmt.Errorf("job %d is already %s", id, j.State)
+	}
+	if j.State == RippingExtras {
+		failWaiting(j, "stopped before it was finished")
+		if err := e.store.SaveExtras(ctx, j); err != nil {
+			return err
+		}
+		return e.finishExtras(ctx, j)
 	}
 	return e.cancel(ctx, j, reason)
 }
@@ -952,8 +997,14 @@ func (e *Engine) progressWriter(id int64) func(float64) {
 	}
 }
 
+// clearStaging removes everything the job has in staging: its folder, and a
+// backup kept for its extras.
+func (e *Engine) clearStaging(id int64) error {
+	return errors.Join(os.RemoveAll(e.StagingDir(id)), os.RemoveAll(e.extrasBackup(id)))
+}
+
 func (e *Engine) removeStaging(id int64) {
-	if err := os.RemoveAll(e.StagingDir(id)); err != nil {
+	if err := e.clearStaging(id); err != nil {
 		e.log.Warn("removing staging folder failed", "job", id, "err", err)
 	}
 }
