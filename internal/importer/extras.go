@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/danvanton/discern/internal/jobs"
 )
@@ -60,7 +61,9 @@ func HasExtra(film string, x jobs.Extra) (bool, error) {
 	switch _, err := os.Lstat(filepath.Join(film, f)); {
 	case err == nil:
 		return true, nil
-	case errors.Is(err, os.ErrNotExist):
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		// ENOTDIR is Linux's word for a file where the subfolder should be,
+		// which CanPlaceExtra explains.
 		return false, nil
 	default:
 		return false, err

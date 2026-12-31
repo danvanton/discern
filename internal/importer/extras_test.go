@@ -178,6 +178,9 @@ func TestCanPlaceExtra(t *testing.T) {
 		t.Errorf("left %v", left)
 	}
 	os.WriteFile(filepath.Join(film, "Trailers"), nil, 0o644)
+	if there, err := HasExtra(film, trailer("T")); there || err != nil {
+		t.Errorf("HasExtra with a file in the way: %v, %v", there, err)
+	}
 	if err := CanPlaceExtra(film, trailer("T")); err == nil || !strings.Contains(err.Error(), "isn't a folder") {
 		t.Errorf("a file in the way: %v", err)
 	}
